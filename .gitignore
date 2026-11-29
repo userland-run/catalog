@@ -9,3 +9,5 @@ recipes/*/.build/
 .DS_Store
 .capture-verdict.json
 recipes/*/.src/
+.nano-runtime/
+.factory/

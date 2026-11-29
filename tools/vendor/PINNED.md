@@ -6,4 +6,4 @@ release and bump `tools/nano-syscalls.json` to match.
 
 | file | source | nano version |
 |------|--------|--------------|
-| memfs.mjs | nano/test/memfs.mjs | 0.1.0 |
+| memfs.mjs | nano/kernel/vfs/memfs.mjs (tag v0.3.0) | 0.3.0 |

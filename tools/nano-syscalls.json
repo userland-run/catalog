@@ -1,5 +1,5 @@
 {
-  "nano_version": "0.1.0",
+  "nano_version": "0.3.0",
   "source": "docs/syscalls.md",
   "supported": [
     17,
