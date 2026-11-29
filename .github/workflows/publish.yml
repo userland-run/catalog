@@ -30,7 +30,7 @@ env:
   # sha256 of each asset are pinned in tools/nano-runtime.lock.json and fetched +
   # verified by tools/import/node/runtime.mjs. NANO_VERSION must equal that file's
   # "elf" entry (checked in the fetch step).
-  NANO_VERSION: "0.3.0"
+  NANO_VERSION: "0.4.0"
   # The static RISC-V `node` image for runner="node" recipes. nano v0.3.0 ships
   # no `node` asset, so it stays on the v0.1.0 build (also sha256-pinned).
   NANO_NODE_VERSION: "0.1.0"

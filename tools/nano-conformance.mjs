@@ -35,7 +35,7 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, resolve, relative, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { MemFS } from "./vendor/memfs.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -53,14 +53,33 @@ function makeSeededRandom(seed) {
   };
 }
 
-// ---- VM struct offsets (must match nano/src/types.rs; same as run.mjs) ----
-const OFF_SP = 16;          // x[2]
-const OFF_A0 = 80;          // x[10]
-const OFF_BRK_START = 560;  // brk/memory block
-const OFF_BRK_CURRENT = 568;
-const OFF_STATUS = 528;
-const OFF_CWD = 3680;
-const FD_TABLE_OFF = 600, FD_ENTRY_SIZE = 24, MAX_FDS = 64;
+// ---- VM struct offsets ----
+// From the nano release's vm-layout.mjs (generated from nano's types.rs; staged
+// next to the wasm by tools/import/node/runtime.mjs, or NANO_LAYOUT=<file>).
+// A release that predates it (nano <= 0.3.0) uses the ABI-1 table below, which
+// is what those releases have.
+const ABI1_LAYOUT = {
+  VM_ABI_VERSION: 1,
+  MAX_FDS: 64,
+  VM: { x: 0, status: 528, brk_start: 560, brk_current: 568, fd_table: 600, cwd: 3680 },
+  FD_ENTRY: { size: 24, fd_type: 0, host_fd: 4, offset: 8, flags: 16, fd_flags: 20 },
+  FS_REQUEST: { syscall_nr: 0, fd: 4, arg1: 8, arg2: 16, arg3: 24, buf_ptr: 32, buf_len: 36, path: 40, path2: 296 },
+};
+async function loadLayout() {
+  const wasm = process.env.NANOVM_WASM;
+  const file = process.env.NANO_LAYOUT || (wasm ? join(dirname(resolve(wasm)), "vm-layout.mjs") : "");
+  if (file && existsSync(file)) return { ...(await import(pathToFileURL(resolve(file)).href)), source: file };
+  return { ...ABI1_LAYOUT, source: "built-in ABI 1 table" };
+}
+const LAYOUT = await loadLayout();
+const { VM: L_VM, FD_ENTRY: L_FD, FS_REQUEST: L_RQ } = LAYOUT;
+const OFF_SP = L_VM.x + 2 * 8;   // x[2]
+const OFF_A0 = L_VM.x + 10 * 8;  // x[10]
+const OFF_BRK_START = L_VM.brk_start;
+const OFF_BRK_CURRENT = L_VM.brk_current;
+const OFF_STATUS = L_VM.status;
+const OFF_CWD = L_VM.cwd;
+const FD_TABLE_OFF = L_VM.fd_table, FD_ENTRY_SIZE = L_FD.size, MAX_FDS = LAYOUT.MAX_FDS;
 const FD_TYPE_NONE = 0, FD_TYPE_STDIN = 1, FD_TYPE_STDERR = 3, FD_TYPE_FILE = 4, FD_TYPE_DIR = 5, FD_TYPE_PIPE = 6;
 
 // FS_PENDING syscall numbers (RISC-V Linux)
@@ -125,8 +144,15 @@ export async function runPass({ wasmPath, elf, run, recipeDir, treeDir }) {
           console.error(`[debug] ${kind} = ${(v & 0xffffff)} KB (${((v & 0xffffff) / 1024).toFixed(1)} MB)`);
         }
       },
-      emscripten_random() { return rand(); },
-      emscripten_date_now() { return FROZEN_EPOCH_MS; },
+      emscripten_random() { return rand(); },           // nano <= 0.3.0
+      emscripten_date_now() { return FROZEN_EPOCH_MS; }, // nano <= 0.3.0
+      // nano >= 0.4.0 (ABI 1): the same seeded randomness and frozen clock.
+      host_random_fill(ptr, len) {
+        const b = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
+        for (let i = 0; i < b.length; i++) b[i] = Math.floor(rand() * 256);
+      },
+      host_now_ms() { return FROZEN_EPOCH_MS; },
+      host_pipe_state() { return 0; }, // one process here: no pipe has another end
       console_write(fd, ptr, len) {
         const bytes = new Uint8Array(memory.buffer.slice(ptr, ptr + len));
         if (fd === 2) stderrChunks.push(bytes); else stdoutChunks.push(bytes);
@@ -136,6 +162,10 @@ export async function runPass({ wasmPath, elf, run, recipeDir, treeDir }) {
 
   const { instance } = await WebAssembly.instantiate(wasmBytes, imports);
   const X = instance.exports;
+  // The wasm and the layout must speak the same ABI (nano's handshake).
+  if (typeof X.vm_abi_version === "function" && X.vm_abi_version() !== LAYOUT.VM_ABI_VERSION) {
+    throw new Error(`nano.wasm speaks ABI ${X.vm_abi_version()}, the layout (${LAYOUT.source}) ABI ${LAYOUT.VM_ABI_VERSION}`);
+  }
 
   const vmPtr = X.vm_create(RAM_SIZE);
   if (vmPtr === 0) {
@@ -419,7 +449,7 @@ function isStdinPark(X, dv, vmPtr) {
   const sysnr = dv.getInt32(reqPtr, true);
   if (sysnr === SYS_PPOLL) return true;            // ppoll only parks for stdin
   if (sysnr !== SYS_READ) return false;
-  const pfd = dv.getInt32(reqPtr + 4, true);
+  const pfd = dv.getInt32(reqPtr + L_RQ.fd, true);
   if (pfd < 0 || pfd >= MAX_FDS) return false;
   return dv.getInt32(vmPtr + FD_TABLE_OFF + pfd * FD_ENTRY_SIZE, true) === FD_TYPE_STDIN;
 }
@@ -506,24 +536,24 @@ function startsWithAscii(bytes, str) {
 function processFsRequest(X, dv, memory, ramPtr, vmPtr, memfs, io) {
   const reqPtr = X.vm_fs_request_ptr(vmPtr);
   const syscallNr = dv.getInt32(reqPtr, true);
-  const gfd = dv.getInt32(reqPtr + 4, true);
-  const arg1 = Number(dv.getBigInt64(reqPtr + 8, true));
-  const arg2 = Number(dv.getBigInt64(reqPtr + 16, true));
-  const bufPtr = dv.getUint32(reqPtr + 32, true);
-  const bufLen = dv.getUint32(reqPtr + 36, true);
+  const gfd = dv.getInt32(reqPtr + L_RQ.fd, true);
+  const arg1 = Number(dv.getBigInt64(reqPtr + L_RQ.arg1, true));
+  const arg2 = Number(dv.getBigInt64(reqPtr + L_RQ.arg2, true));
+  const bufPtr = dv.getUint32(reqPtr + L_RQ.buf_ptr, true);
+  const bufLen = dv.getUint32(reqPtr + L_RQ.buf_len, true);
 
-  const path = resolvePath(dv, memory, reqPtr + 40, vmPtr);
-  const path2 = resolvePath(dv, memory, reqPtr + 296, vmPtr);
+  const path = resolvePath(dv, memory, reqPtr + L_RQ.path, vmPtr);
+  const path2 = resolvePath(dv, memory, reqPtr + L_RQ.path2, vmPtr);
 
   const fdRead = (g) => {
     const o = vmPtr + FD_TABLE_OFF + g * FD_ENTRY_SIZE;
-    return { fd_type: dv.getInt32(o, true), host_fd: dv.getInt32(o + 4, true),
-             offset: Number(dv.getBigInt64(o + 8, true)), flags: dv.getInt32(o + 16, true) };
+    return { fd_type: dv.getInt32(o + L_FD.fd_type, true), host_fd: dv.getInt32(o + L_FD.host_fd, true),
+             offset: Number(dv.getBigInt64(o + L_FD.offset, true)), flags: dv.getInt32(o + L_FD.flags, true) };
   };
   const fdWrite = (g, t, h, off, fl) => {
     const o = vmPtr + FD_TABLE_OFF + g * FD_ENTRY_SIZE;
-    dv.setInt32(o, t, true); dv.setInt32(o + 4, h, true);
-    dv.setBigInt64(o + 8, BigInt(off), true); dv.setInt32(o + 16, fl, true); dv.setInt32(o + 20, 0, true);
+    dv.setInt32(o + L_FD.fd_type, t, true); dv.setInt32(o + L_FD.host_fd, h, true);
+    dv.setBigInt64(o + L_FD.offset, BigInt(off), true); dv.setInt32(o + L_FD.flags, fl, true); dv.setInt32(o + L_FD.fd_flags, 0, true);
   };
   const fdClear = (g) => fdWrite(g, 0, -1, 0, 0);
   const fdAlloc = () => { for (let i = 3; i < MAX_FDS; i++) if (dv.getInt32(vmPtr + FD_TABLE_OFF + i * FD_ENTRY_SIZE, true) === FD_TYPE_NONE) return i; return -24; };

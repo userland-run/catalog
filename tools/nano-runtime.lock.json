@@ -1,8 +1,18 @@
 {
-  "_comment": "Pinned nano runtime assets for conformance and the import factory. Every asset is fetched from the release URL and verified against sha256 (tools/import/node/runtime.mjs). `elf` is the release used for elf-app conformance; `wasm` the one used for wasm/node/boa apps. `busybox` (static RISC-V BusyBox, from the v0.1.0 release) is the shell the SDK needs to exec an elf-app; used by the browser gate.",
-  "elf": "0.3.0",
+  "_comment": "Pinned nano runtime assets for conformance and the import factory. Every asset is fetched from the release URL and verified against sha256 (tools/import/node/runtime.mjs). `elf` is the release used for elf-app conformance (from 0.4.0 it also pins vm-layout.mjs, the Vm struct layout the conformance runner reads); `wasm` the one used for wasm/node/boa apps. `busybox` (static RISC-V BusyBox, from the v0.1.0 release) is the shell the SDK needs to exec an elf-app; used by the browser gate.",
+  "elf": "0.4.0",
   "wasm": "0.3.0",
   "releases": {
+    "0.4.0": {
+      "base": "https://github.com/userland-run/nano/releases/download/v0.4.0",
+      "assets": {
+        "nano.min.wasm": "7e8955135c15560ed5d5abbefbe3e19d209d0a821cfae6c2397722e51744a9be",
+        "nano.trace.wasm": "472d3e45bf02a0131aed3d696c2d0944642d633c2b229be34a86ee33f03e8fc2",
+        "boa.wasm": "0b86bf5207bc3285f2474fb6f1e8932763fdca9b2a3f56eaab3b51417a0ae7d6",
+        "nano-syscalls.json": "ef570f2e675502acadeee1d7f20a1e1aefcb43d3c566366b80184ba079b3c0c5",
+        "vm-layout.mjs": "6df8202a68b9be1ab5752d545d899a77049a915142f0456ad43b5fec4f617e34"
+      }
+    },
     "0.3.0": {
       "base": "https://github.com/userland-run/nano/releases/download/v0.3.0",
       "assets": {

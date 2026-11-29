@@ -63,16 +63,21 @@ export async function ensureRuntime(version, names, { lock = loadRuntimeLock(), 
  * Stage the conformance set into `dest` under the file names the tools and
  * workflows expect:
  *   nano.min.wasm, nano.trace.wasm, nano-syscalls.json   (lock.elf release)
+ *   vm-layout.mjs                                        (lock.elf release, nano >= 0.4.0)
  *   nano.wasm (= nano.min.wasm), boa.wasm                 (lock.wasm release)
  */
 export async function stageRuntime(dest, { lock = loadRuntimeLock() } = {}) {
   mkdirSync(dest, { recursive: true });
-  const elf = await ensureRuntime(lock.elf, ["nano.min.wasm", "nano.trace.wasm", "nano-syscalls.json"], { lock });
+  // From nano 0.4.0 the elf release also pins vm-layout.mjs (read by nano-conformance.mjs).
+  const elfNames = ["nano.min.wasm", "nano.trace.wasm", "nano-syscalls.json"];
+  if (lock.releases[lock.elf]?.assets?.["vm-layout.mjs"]) elfNames.push("vm-layout.mjs");
+  const elf = await ensureRuntime(lock.elf, elfNames, { lock });
   const wasm = await ensureRuntime(lock.wasm, ["nano.min.wasm", "boa.wasm"], { lock });
   const put = (from, name) => copyFileSync(from, join(dest, name));
   put(elf.files["nano.min.wasm"], "nano.min.wasm");
   put(elf.files["nano.trace.wasm"], "nano.trace.wasm");
   put(elf.files["nano-syscalls.json"], "nano-syscalls.json");
+  if (elf.files["vm-layout.mjs"]) put(elf.files["vm-layout.mjs"], "vm-layout.mjs");
   put(wasm.files["nano.min.wasm"], "nano.wasm");
   put(wasm.files["boa.wasm"], "boa.wasm");
   return { dest, elf, wasm };
