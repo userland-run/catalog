@@ -1,0 +1,74 @@
+{
+  "artifact": {
+    "abi": "wasm32-wasip1",
+    "kind": "wasm-app",
+    "sha256": "d43a8b758277ef2ff82589638998e6142153522199a4b6ee35a0f7eba9eddb1f",
+    "size": 8158708
+  },
+  "build": {
+    "bin": "typos",
+    "environment": {
+      "network": "registries-only",
+      "user": "unprivileged"
+    },
+    "patches": [],
+    "profile": "balanced-v1@1",
+    "source": {
+      "kind": "crate",
+      "sha256": "39d1a00bf1836005c8aa404e6e708548d58df7e9eb5dd05c858669f747739d32",
+      "url": "https://static.crates.io/crates/typos-cli/typos-cli-1.52.2.crate"
+    },
+    "strategy": "rust",
+    "target": "wasm32-wasip1",
+    "toolchain": {
+      "digest": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7",
+      "id": "builder-1",
+      "image": {
+        "id": "sha256:9e76ad9eecd8281b1518fe7adad9d62ca390b65a4073e2286b879789a79a637f",
+        "ref": "userland-factory-builder:dev"
+      },
+      "versions": {
+        "arch": "arm64",
+        "base": "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+        "cargoZigbuild": "0.23.0",
+        "go": "1.27.1",
+        "id": "builder-1",
+        "node": "20.20.2",
+        "rust": "1.100.1",
+        "rustup": "1.29.3",
+        "zig": "0.13.0"
+      }
+    }
+  },
+  "buildKey": "a24c9b175918137d42caf2328b5d73531b1ede69ea5f1460572aa7f46f206f6a",
+  "name": "typos",
+  "qualification": {
+    "harness": 1,
+    "policy": "balanced-v1@1",
+    "qualificationKey": "bed06775b71957b5a06aef54a9282441ef56b07ee427833de06bd498cf1f7ee1",
+    "reference": {
+      "attemptId": "a409a5249137112e-ref-g1",
+      "binarySha256": "323db410fc45ed99e08fe902b66d298e20bb3fc822e1ebe6ccff7ad1665d601b",
+      "toolchain": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7"
+    },
+    "runtime": {
+      "digest": "5c3e6d473d398730c5fa782f99c096910887e4689cf3398e966529100bcce06d",
+      "nano": "0.3.0"
+    },
+    "testsDigest": "2b68175641d3eeb848725409427d1f4d577e2de0f105848f7f21819ed035a49b"
+  },
+  "requested": "cargo:typos-cli",
+  "resolved": {
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/crate-ci/typos",
+    "source": {
+      "kind": "crate",
+      "name": "typos-cli",
+      "sha256": "39d1a00bf1836005c8aa404e6e708548d58df7e9eb5dd05c858669f747739d32",
+      "url": "https://static.crates.io/crates/typos-cli/typos-cli-1.52.2.crate",
+      "version": "1.52.2"
+    }
+  },
+  "schema": 1,
+  "version": "1.52.2"
+}

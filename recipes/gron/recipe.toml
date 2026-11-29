@@ -18,6 +18,8 @@ name = "userland.run"
 contact = "https://github.com/userland-run/catalog"
 
 [status]
+publish = false
+reason  = "Go binaries fail at runtime start-up on the RISC-V runner (nano <= 0.3.0: heap-arena mmap), so the golden asserted a crash. A wasm32-wasip1 build fails: dependency fatih/color v1.7.0 has no wasip1 implementation. Unblocks: a nano release that runs it, or a qualifying import."
 features = ["catalog.recipe.gron"]
 
 # publish

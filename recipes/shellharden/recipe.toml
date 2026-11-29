@@ -1,0 +1,25 @@
+name = "shellharden"
+version = "4.3.2"
+kind = "wasm-app"
+abi = "wasm32-wasip1"
+license = "MPL-2.0"
+
+[source]
+url = "https://static.crates.io/crates/shellharden/shellharden-4.3.2.crate"
+sha256 = "3314a0d9051fe21f4b2c356ff7711eabff56460938d0c1c81f9cad916f74245c"
+repository = "https://github.com/anordal/shellharden/"
+requested = "cargo:shellharden"
+
+[entrypoint]
+argv = ["shellharden"]
+env = { }
+
+[bundle]
+topics = ["Text"]
+
+[maintainer]
+name = "userland.run"
+contact = "https://github.com/userland-run/catalog"
+
+[status]
+features = ["catalog.recipe.shellharden"]

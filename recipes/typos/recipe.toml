@@ -1,0 +1,25 @@
+name = "typos"
+version = "1.52.2"
+kind = "wasm-app"
+abi = "wasm32-wasip1"
+license = "MIT OR Apache-2.0"
+
+[source]
+url = "https://static.crates.io/crates/typos-cli/typos-cli-1.52.2.crate"
+sha256 = "39d1a00bf1836005c8aa404e6e708548d58df7e9eb5dd05c858669f747739d32"
+repository = "https://github.com/crate-ci/typos"
+requested = "cargo:typos-cli"
+
+[entrypoint]
+argv = ["typos"]
+env = { }
+
+[bundle]
+topics = ["Text"]
+
+[maintainer]
+name = "userland.run"
+contact = "https://github.com/userland-run/catalog"
+
+[status]
+features = ["catalog.recipe.typos"]

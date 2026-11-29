@@ -1,0 +1,24 @@
+name = "jj"
+version = "1.9.2"
+kind = "wasm-app"
+abi = "wasm32-wasip1"
+license = "MIT"
+
+[source]
+git = "https://github.com/tidwall/jj"
+rev = "v1.9.2"
+requested = "github:tidwall/jj"
+
+[entrypoint]
+argv = ["jj"]
+env = { }
+
+[bundle]
+topics = ["Data"]
+
+[maintainer]
+name = "userland.run"
+contact = "https://github.com/userland-run/catalog"
+
+[status]
+features = ["catalog.recipe.jj"]

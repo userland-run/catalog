@@ -1,10 +1,14 @@
 name = "goawk"
 version = "1.31.0"
-abi = "riscv64gc-linux-musl"
+kind = "wasm-app"
+abi = "wasm32-wasip1"
+license = "MIT"
 
 [source]
-git = "https://github.com/benhoyt/goawk"
-rev = "v1.31.0"
+url = "https://proxy.golang.org/github.com/benhoyt/goawk/@v/v1.31.0.zip"
+sha256 = "c3e8e61e29927071d47472dfa5836690a2bed04e04fd70e1bef7fdf343e6a5cc"
+repository = "https://github.com/benhoyt/goawk"
+requested = "go:github.com/benhoyt/goawk@v1.31.0"
 
 [entrypoint]
 argv = ["goawk"]

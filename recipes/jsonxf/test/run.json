@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "jsonxf",
+    "-i",
+    "/in/data.json"
+  ],
+  "env": {
+    "LANG": "C"
+  },
+  "load": [
+    {
+      "from": "fixtures/data.json",
+      "to": "/in/data.json"
+    }
+  ],
+  "expect": {
+    "exitCode": 0,
+    "stdoutSha256": "13c4ddf816e7f67a504c22745171b689a6381ffb768bb073c44621735d1922f1",
+    "maxInstructions": 2000000000,
+    "maxWallMs": 30000
+  }
+}

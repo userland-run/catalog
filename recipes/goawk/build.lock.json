@@ -1,0 +1,76 @@
+{
+  "artifact": {
+    "abi": "wasm32-wasip1",
+    "kind": "wasm-app",
+    "sha256": "bb8de0a72ff8c6a19768b2c3437cff5473ad774cdbcdecd8ef4367d0d89cf8b1",
+    "size": 5471440
+  },
+  "build": {
+    "bin": "goawk",
+    "environment": {
+      "network": "registries-only",
+      "user": "unprivileged"
+    },
+    "goPackage": ".",
+    "patches": [],
+    "profile": "balanced-v1@1",
+    "source": {
+      "kind": "gomod",
+      "sha256": "c3e8e61e29927071d47472dfa5836690a2bed04e04fd70e1bef7fdf343e6a5cc",
+      "url": "https://proxy.golang.org/github.com/benhoyt/goawk/@v/v1.31.0.zip"
+    },
+    "strategy": "go",
+    "target": "wasm32-wasip1",
+    "toolchain": {
+      "digest": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7",
+      "id": "builder-1",
+      "image": {
+        "id": "sha256:c9c6357c817d7875dfb3674129c23fb6f7a9a3d7fbed1fb97ca9f87f80dac01d",
+        "ref": "userland-factory-builder:dev"
+      },
+      "versions": {
+        "arch": "arm64",
+        "base": "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+        "cargoZigbuild": "0.23.0",
+        "go": "1.27.1",
+        "id": "builder-1",
+        "node": "20.20.2",
+        "rust": "1.100.1",
+        "rustup": "1.29.3",
+        "zig": "0.13.0"
+      }
+    }
+  },
+  "buildKey": "8c6f4d98d4bdc9bb50eafc8af3769958024cebfd1476e283bfa37b300b37dd56",
+  "name": "goawk",
+  "qualification": {
+    "harness": 1,
+    "policy": "balanced-v1@1",
+    "qualificationKey": "0e7f7674cea02da59ddf322a803a0d1a07cd50e3e3fdbd06cd577bfea64e3947",
+    "reference": {
+      "attemptId": "84cecd83959bb5a9-ref-g1",
+      "binarySha256": "22def775989a1c144c4d7bce311b9ea72c73f7451853601949e3d890acfe2fad",
+      "toolchain": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7"
+    },
+    "runtime": {
+      "digest": "5c3e6d473d398730c5fa782f99c096910887e4689cf3398e966529100bcce06d",
+      "nano": "0.3.0"
+    },
+    "testsDigest": "e601a34c4b5d5e913af8beec5fd1dc5f76126eeb6946953ebef48b2dab0e8267"
+  },
+  "requested": "go:github.com/benhoyt/goawk@v1.31.0",
+  "resolved": {
+    "license": "MIT",
+    "repository": "https://github.com/benhoyt/goawk",
+    "source": {
+      "h1": "h1:TSdLys1rAWvmb3befdmLYpaHZbTrYtS+JkBWRcNsMNM=",
+      "kind": "gomod",
+      "module": "github.com/benhoyt/goawk",
+      "sha256": "c3e8e61e29927071d47472dfa5836690a2bed04e04fd70e1bef7fdf343e6a5cc",
+      "url": "https://proxy.golang.org/github.com/benhoyt/goawk/@v/v1.31.0.zip",
+      "version": "v1.31.0"
+    }
+  },
+  "schema": 1,
+  "version": "1.31.0"
+}

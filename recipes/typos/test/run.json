@@ -1,0 +1,25 @@
+{
+  "cmd": [
+    "typos",
+    "--format",
+    "brief",
+    "--color",
+    "never",
+    "/in/x.txt"
+  ],
+  "env": {
+    "LANG": "C"
+  },
+  "load": [
+    {
+      "from": "fixtures/x.txt",
+      "to": "/in/x.txt"
+    }
+  ],
+  "expect": {
+    "exitCode": 2,
+    "stdoutSha256": "663d8af6accfbd997f959a621f0c5997a4cf944fb83847c4da9f5c42bc6293a4",
+    "maxInstructions": 2000000000,
+    "maxWallMs": 30000
+  }
+}

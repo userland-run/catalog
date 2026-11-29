@@ -1,0 +1,25 @@
+name = "jsonxf"
+version = "1.1.1"
+kind = "wasm-app"
+abi = "wasm32-wasip1"
+license = "MIT"
+
+[source]
+url = "https://static.crates.io/crates/jsonxf/jsonxf-1.1.1.crate"
+sha256 = "50d6889ea54a6add10ed8a757719ec88293201265fa7fe56e09ae66b6df038a6"
+repository = "https://github.com/gamache/jsonxf"
+requested = "cargo:jsonxf"
+
+[entrypoint]
+argv = ["jsonxf"]
+env = { }
+
+[bundle]
+topics = ["Data"]
+
+[maintainer]
+name = "userland.run"
+contact = "https://github.com/userland-run/catalog"
+
+[status]
+features = ["catalog.recipe.jsonxf"]

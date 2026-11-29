@@ -1,0 +1,74 @@
+{
+  "artifact": {
+    "abi": "wasm32-wasip1",
+    "kind": "wasm-app",
+    "sha256": "c7c6106750bb466b60338f5675e7940e4f51cb724d2b6224ffce0385acdd4b1d",
+    "size": 143350
+  },
+  "build": {
+    "bin": "shellharden",
+    "environment": {
+      "network": "registries-only",
+      "user": "unprivileged"
+    },
+    "patches": [],
+    "profile": "balanced-v1@1",
+    "source": {
+      "kind": "crate",
+      "sha256": "3314a0d9051fe21f4b2c356ff7711eabff56460938d0c1c81f9cad916f74245c",
+      "url": "https://static.crates.io/crates/shellharden/shellharden-4.3.2.crate"
+    },
+    "strategy": "rust",
+    "target": "wasm32-wasip1",
+    "toolchain": {
+      "digest": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7",
+      "id": "builder-1",
+      "image": {
+        "id": "sha256:9e76ad9eecd8281b1518fe7adad9d62ca390b65a4073e2286b879789a79a637f",
+        "ref": "userland-factory-builder:dev"
+      },
+      "versions": {
+        "arch": "arm64",
+        "base": "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+        "cargoZigbuild": "0.23.0",
+        "go": "1.27.1",
+        "id": "builder-1",
+        "node": "20.20.2",
+        "rust": "1.100.1",
+        "rustup": "1.29.3",
+        "zig": "0.13.0"
+      }
+    }
+  },
+  "buildKey": "c07cda57c44f9e5425ddcf816ca216d559bb59f6bfc694712a5e61f9c2a5afb4",
+  "name": "shellharden",
+  "qualification": {
+    "harness": 1,
+    "policy": "balanced-v1@1",
+    "qualificationKey": "86eae114354ba53228cab2d9694bbe06f5cde4020d75b5a29ac86272f1311207",
+    "reference": {
+      "attemptId": "1d0fa959a9fd3b3a-ref-g1",
+      "binarySha256": "33a87b663bd2df343145542dd9906ef174f79ee1866c25939df05375e7481417",
+      "toolchain": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7"
+    },
+    "runtime": {
+      "digest": "5c3e6d473d398730c5fa782f99c096910887e4689cf3398e966529100bcce06d",
+      "nano": "0.3.0"
+    },
+    "testsDigest": "a96844de975330ba5f7fa173731b0488484d4698f17c21837f797bf66b001d52"
+  },
+  "requested": "cargo:shellharden",
+  "resolved": {
+    "license": "MPL-2.0",
+    "repository": "https://github.com/anordal/shellharden/",
+    "source": {
+      "kind": "crate",
+      "name": "shellharden",
+      "sha256": "3314a0d9051fe21f4b2c356ff7711eabff56460938d0c1c81f9cad916f74245c",
+      "url": "https://static.crates.io/crates/shellharden/shellharden-4.3.2.crate",
+      "version": "4.3.2"
+    }
+  },
+  "schema": 1,
+  "version": "4.3.2"
+}

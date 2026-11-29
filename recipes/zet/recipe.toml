@@ -1,0 +1,25 @@
+name = "zet"
+version = "2.1.0"
+kind = "wasm-app"
+abi = "wasm32-wasip1"
+license = "MIT OR Apache-2.0"
+
+[source]
+url = "https://static.crates.io/crates/zet/zet-2.1.0.crate"
+sha256 = "ecbab0f7a0739590ba31c8e179a9c04556820a4558a039b0c46b4368f86c704f"
+repository = "https://github.com/yarrow/zet"
+requested = "cargo:zet"
+
+[entrypoint]
+argv = ["zet"]
+env = { }
+
+[bundle]
+topics = ["Text"]
+
+[maintainer]
+name = "userland.run"
+contact = "https://github.com/userland-run/catalog"
+
+[status]
+features = ["catalog.recipe.zet"]

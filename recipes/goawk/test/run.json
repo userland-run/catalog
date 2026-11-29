@@ -1,15 +1,22 @@
 {
   "cmd": [
     "goawk",
-    "--version"
+    "-F,",
+    "NR>1 && $4 > 1.6 { printf \"%s:%s:%.2f\\n\", $1, $2, $3*$4 }",
+    "/in/data.csv"
   ],
   "env": {
     "LANG": "C"
   },
-  "load": [],
+  "load": [
+    {
+      "from": "fixtures/data.csv",
+      "to": "/in/data.csv"
+    }
+  ],
   "expect": {
-    "exitCode": 2,
-    "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "exitCode": 0,
+    "stdoutSha256": "2ea7b281f8f2015114136eeb5b752c3ad2d8d2c16148b10b84ce3ddf6a10e342",
     "maxInstructions": 2000000000,
     "maxWallMs": 30000
   }

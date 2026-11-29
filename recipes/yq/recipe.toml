@@ -1,10 +1,14 @@
 name = "yq"
 version = "4.53.3"
-abi = "riscv64gc-linux-musl"
+kind = "wasm-app"
+abi = "wasm32-wasip1"
+license = "MIT"
 
 [source]
-git = "https://github.com/mikefarah/yq"
-rev = "v4.53.3"
+url = "https://proxy.golang.org/github.com/mikefarah/yq/v4/@v/v4.53.3.zip"
+sha256 = "1e5e029bc0a24a5eb602d5b4bf7d6a0810b9a84357bf8fd0019bf41709f6fd57"
+repository = "https://github.com/mikefarah/yq"
+requested = "go:github.com/mikefarah/yq/v4@v4.53.3"
 
 [entrypoint]
 argv = ["yq"]
@@ -19,5 +23,3 @@ contact = "https://github.com/userland-run/catalog"
 
 [status]
 features = ["catalog.recipe.yq"]
-
-# publish

@@ -1,0 +1,5 @@
+region,product,qty,price
+north,apple,3,1.5
+south,pear,2,2.25
+north,pear,5,2.0
+east,apple,1,1.75

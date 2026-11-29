@@ -1,0 +1,24 @@
+{
+  "cmd": [
+    "jj",
+    "-p",
+    "-i",
+    "/in/data.json",
+    "items.1"
+  ],
+  "env": {
+    "LANG": "C"
+  },
+  "load": [
+    {
+      "from": "fixtures/data.json",
+      "to": "/in/data.json"
+    }
+  ],
+  "expect": {
+    "exitCode": 0,
+    "stdoutSha256": "77c17ba5614a085addd971b446aa57c6b849371708a79fb654f2fa6cb7ae6e01",
+    "maxInstructions": 2000000000,
+    "maxWallMs": 30000
+  }
+}

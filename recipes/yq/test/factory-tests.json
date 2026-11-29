@@ -1,0 +1,77 @@
+{
+  "_comment": "Tests this recipe was qualified with by the import factory. Expectations are the upstream reference build's exit code and stdout sha256, not nano's output. run.json holds the one the catalog pipeline checks: the functional test with the most upstream output.",
+  "tests": [
+    {
+      "id": "version",
+      "argv": [
+        "yq",
+        "--version"
+      ],
+      "fixtures": [],
+      "smoke": true,
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "c0bf3e652bd2984f61bdd69a731ba45546d127aa56258bf474bbb0cde6efa8af"
+      }
+    },
+    {
+      "id": "select",
+      "argv": [
+        "yq",
+        "-M",
+        ".items[] | select(.id > 1) | .id",
+        "/in/data.yaml"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/data.yaml",
+          "to": "/in/data.yaml"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3"
+      }
+    },
+    {
+      "id": "to-json",
+      "argv": [
+        "yq",
+        "-M",
+        "-o=json",
+        "-I=0",
+        ".meta",
+        "/in/data.yaml"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/data.yaml",
+          "to": "/in/data.yaml"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "8a23f62c8deeec4e53c17a77f59484162fd3a943a0ad0bd3b73b27f79180a034"
+      }
+    },
+    {
+      "id": "edit",
+      "argv": [
+        "yq",
+        "-M",
+        ".meta.count += 1 | .name",
+        "/in/data.yaml"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/data.yaml",
+          "to": "/in/data.yaml"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "eb9c26baee47f19e4993a77bca936d0ff09e355a82d3db79bf154ebff1a80604"
+      }
+    }
+  ]
+}

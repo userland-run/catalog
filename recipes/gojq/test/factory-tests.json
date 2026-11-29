@@ -1,0 +1,74 @@
+{
+  "_comment": "Tests this recipe was qualified with by the import factory. Expectations are the upstream reference build's exit code and stdout sha256, not nano's output. run.json holds the one the catalog pipeline checks: the functional test with the most upstream output.",
+  "tests": [
+    {
+      "id": "version",
+      "argv": [
+        "gojq",
+        "--version"
+      ],
+      "fixtures": [],
+      "smoke": true,
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "f87f35abe160aead52cdfdfacd26c98feaaadb1255a623ce6e080d30fc38a93b"
+      }
+    },
+    {
+      "id": "select-names",
+      "argv": [
+        "gojq",
+        "-r",
+        ".items[] | select(.n > 1) | .name",
+        "/in/data.json"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/data.json",
+          "to": "/in/data.json"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "aa5989aacb57830a365b63654addd2b3e7427ce3e8869f52e261ac98cc318734"
+      }
+    },
+    {
+      "id": "reshape",
+      "argv": [
+        "gojq",
+        "-c",
+        "{total: .meta.total, tags: [.items[].tags[]] | sort, sum: ([.items[].n] | add)}",
+        "/in/data.json"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/data.json",
+          "to": "/in/data.json"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "1db6759175d80afe37e8b0e420abc42ba7e0e45a7d6f2141ee5b5aacbdb2416b"
+      }
+    },
+    {
+      "id": "pretty",
+      "argv": [
+        "gojq",
+        ".meta",
+        "/in/data.json"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/data.json",
+          "to": "/in/data.json"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "7700a5b18b31ff335f50ea0de0ab6bf877100f0441278a6fbb3c00c807f84637"
+      }
+    }
+  ]
+}

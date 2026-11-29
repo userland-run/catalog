@@ -1,0 +1,56 @@
+{
+  "_comment": "Tests this recipe was qualified with by the import factory. Expectations are the upstream reference build's exit code and stdout sha256, not nano's output. run.json holds the one the catalog pipeline checks: the functional test with the most upstream output.",
+  "tests": [
+    {
+      "id": "version",
+      "argv": [
+        "goawk",
+        "--version"
+      ],
+      "fixtures": [],
+      "smoke": true,
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "c6ac34be9c951104b6c511e59b593036eb6eb420080cb011ee928a40076c499a"
+      }
+    },
+    {
+      "id": "sum",
+      "argv": [
+        "goawk",
+        "-F,",
+        "NR>1 { s[$1]+=$3 } END { for (k in s) n++; print n, s[\"north\"], s[\"south\"], s[\"east\"] }",
+        "/in/data.csv"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/data.csv",
+          "to": "/in/data.csv"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "ddabd2b4734c159bd55e2877ddca9ec84a6abbb5a702f43d98e5ce38ae9c7620"
+      }
+    },
+    {
+      "id": "fields",
+      "argv": [
+        "goawk",
+        "-F,",
+        "NR>1 && $4 > 1.6 { printf \"%s:%s:%.2f\\n\", $1, $2, $3*$4 }",
+        "/in/data.csv"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/data.csv",
+          "to": "/in/data.csv"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "2ea7b281f8f2015114136eeb5b752c3ad2d8d2c16148b10b84ce3ddf6a10e342"
+      }
+    }
+  ]
+}

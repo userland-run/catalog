@@ -1,0 +1,74 @@
+{
+  "artifact": {
+    "abi": "wasm32-wasip1",
+    "kind": "wasm-app",
+    "sha256": "1b7636068bbaf73c40ad6fb50873aed8dc058e644b5a4f555b014e3ea33bd575",
+    "size": 199093
+  },
+  "build": {
+    "bin": "jsonxf",
+    "environment": {
+      "network": "registries-only",
+      "user": "unprivileged"
+    },
+    "patches": [],
+    "profile": "balanced-v1@1",
+    "source": {
+      "kind": "crate",
+      "sha256": "50d6889ea54a6add10ed8a757719ec88293201265fa7fe56e09ae66b6df038a6",
+      "url": "https://static.crates.io/crates/jsonxf/jsonxf-1.1.1.crate"
+    },
+    "strategy": "rust",
+    "target": "wasm32-wasip1",
+    "toolchain": {
+      "digest": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7",
+      "id": "builder-1",
+      "image": {
+        "id": "sha256:c9c6357c817d7875dfb3674129c23fb6f7a9a3d7fbed1fb97ca9f87f80dac01d",
+        "ref": "userland-factory-builder:dev"
+      },
+      "versions": {
+        "arch": "arm64",
+        "base": "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+        "cargoZigbuild": "0.23.0",
+        "go": "1.27.1",
+        "id": "builder-1",
+        "node": "20.20.2",
+        "rust": "1.100.1",
+        "rustup": "1.29.3",
+        "zig": "0.13.0"
+      }
+    }
+  },
+  "buildKey": "d2edcac88d8737dc78979fa800d1d85d6ffd049b87ac716bf26e030c1b6d9c0f",
+  "name": "jsonxf",
+  "qualification": {
+    "harness": 1,
+    "policy": "balanced-v1@1",
+    "qualificationKey": "c1580802db57900498b18dde595f669eae630d77459cbd91cec225923e97a3b8",
+    "reference": {
+      "attemptId": "4605b80bbde55678-ref-g1",
+      "binarySha256": "64af8b6dbff8702c492c95bf5217f73cd0c7af2c4dd6b6319d915cfd26a8236e",
+      "toolchain": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7"
+    },
+    "runtime": {
+      "digest": "5c3e6d473d398730c5fa782f99c096910887e4689cf3398e966529100bcce06d",
+      "nano": "0.3.0"
+    },
+    "testsDigest": "d72fde359b034635c624cbc3bc6da6750883ce6467e4e961cb899c9a734bd319"
+  },
+  "requested": "cargo:jsonxf",
+  "resolved": {
+    "license": "MIT",
+    "repository": "https://github.com/gamache/jsonxf",
+    "source": {
+      "kind": "crate",
+      "name": "jsonxf",
+      "sha256": "50d6889ea54a6add10ed8a757719ec88293201265fa7fe56e09ae66b6df038a6",
+      "url": "https://static.crates.io/crates/jsonxf/jsonxf-1.1.1.crate",
+      "version": "1.1.1"
+    }
+  },
+  "schema": 1,
+  "version": "1.1.1"
+}

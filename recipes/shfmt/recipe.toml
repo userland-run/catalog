@@ -1,10 +1,14 @@
 name = "shfmt"
 version = "3.13.1"
-abi = "riscv64gc-linux-musl"
+kind = "wasm-app"
+abi = "wasm32-wasip1"
+license = "BSD-3-Clause"
 
 [source]
-git = "https://github.com/mvdan/sh"
-rev = "v3.13.1"
+url = "https://proxy.golang.org/mvdan.cc/sh/v3/@v/v3.13.1.zip"
+sha256 = "f7fdbe40f3d485df9d3ccbebae6754936dfbd59642e04c93926f1313f4e4c046"
+repository = "https://github.com/mvdan/sh"
+requested = "go:mvdan.cc/sh/v3/cmd/shfmt@v3.13.1"
 
 [entrypoint]
 argv = ["shfmt"]

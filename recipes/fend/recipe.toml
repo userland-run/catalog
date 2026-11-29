@@ -18,4 +18,6 @@ name = "userland.run"
 contact = "https://github.com/userland-run/catalog"
 
 [status]
+publish = false
+reason  = "Panics at start-up on the RISC-V runner (exit 101), so the golden asserted a crash; the wasm32-wasip1 build fails (std::os::unix). Unblocks: a nano release that runs it, or a qualifying import."
 features = ["catalog.recipe.fend"]

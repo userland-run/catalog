@@ -18,4 +18,6 @@ name = "userland.run"
 contact = "https://github.com/userland-run/catalog"
 
 [status]
+publish = false
+reason  = "Go binaries fail at runtime start-up on the RISC-V runner (nano <= 0.3.0: heap-arena mmap), so the golden asserted a crash. A wasm32-wasip1 build fails in the Go wasm backend (function too big, exceeds 65536 blocks). Unblocks: a nano release that runs it, or a qualifying import."
 features = ["catalog.recipe.mlr"]

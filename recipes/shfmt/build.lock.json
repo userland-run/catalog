@@ -1,0 +1,76 @@
+{
+  "artifact": {
+    "abi": "wasm32-wasip1",
+    "kind": "wasm-app",
+    "sha256": "fd78820b19f4753e9399e14378acb1111c97c9b583d2fe3a0025248d286a2e05",
+    "size": 6226087
+  },
+  "build": {
+    "bin": "shfmt",
+    "environment": {
+      "network": "registries-only",
+      "user": "unprivileged"
+    },
+    "goPackage": "./cmd/shfmt",
+    "patches": [],
+    "profile": "balanced-v1@1",
+    "source": {
+      "kind": "gomod",
+      "sha256": "f7fdbe40f3d485df9d3ccbebae6754936dfbd59642e04c93926f1313f4e4c046",
+      "url": "https://proxy.golang.org/mvdan.cc/sh/v3/@v/v3.13.1.zip"
+    },
+    "strategy": "go",
+    "target": "wasm32-wasip1",
+    "toolchain": {
+      "digest": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7",
+      "id": "builder-1",
+      "image": {
+        "id": "sha256:c9c6357c817d7875dfb3674129c23fb6f7a9a3d7fbed1fb97ca9f87f80dac01d",
+        "ref": "userland-factory-builder:dev"
+      },
+      "versions": {
+        "arch": "arm64",
+        "base": "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+        "cargoZigbuild": "0.23.0",
+        "go": "1.27.1",
+        "id": "builder-1",
+        "node": "20.20.2",
+        "rust": "1.100.1",
+        "rustup": "1.29.3",
+        "zig": "0.13.0"
+      }
+    }
+  },
+  "buildKey": "b2b10d3f2e50a7ed4bcfcfbf1dcd1b32dab66db0a9aaad2fb0712f701c11f9a6",
+  "name": "shfmt",
+  "qualification": {
+    "harness": 1,
+    "policy": "balanced-v1@1",
+    "qualificationKey": "aaf766394b868222794cbce5ec61099f36ac1aa969074dd6a4452d75fae0e17b",
+    "reference": {
+      "attemptId": "cb79218586f72cce-ref-g1",
+      "binarySha256": "e2102193648735002b9d48be8ca9c2635fa50708adfbd169f62e09e113b6d5b1",
+      "toolchain": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7"
+    },
+    "runtime": {
+      "digest": "5c3e6d473d398730c5fa782f99c096910887e4689cf3398e966529100bcce06d",
+      "nano": "0.3.0"
+    },
+    "testsDigest": "8186753c6609de409c9cedd9bb28d3dca32ee866e0330f937389e3a4ac3e3baf"
+  },
+  "requested": "go:mvdan.cc/sh/v3/cmd/shfmt@v3.13.1",
+  "resolved": {
+    "license": "BSD-3-Clause",
+    "repository": "https://github.com/mvdan/sh",
+    "source": {
+      "h1": "h1:DP3TfgZhDkT7lerUdnp6PTGKyxxzz6T+cOlY/xEvfWk=",
+      "kind": "gomod",
+      "module": "mvdan.cc/sh/v3",
+      "sha256": "f7fdbe40f3d485df9d3ccbebae6754936dfbd59642e04c93926f1313f4e4c046",
+      "url": "https://proxy.golang.org/mvdan.cc/sh/v3/@v/v3.13.1.zip",
+      "version": "v3.13.1"
+    }
+  },
+  "schema": 1,
+  "version": "3.13.1"
+}

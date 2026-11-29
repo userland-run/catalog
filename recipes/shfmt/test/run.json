@@ -1,15 +1,23 @@
 {
   "cmd": [
     "shfmt",
-    "--version"
+    "-i",
+    "4",
+    "-ci",
+    "/in/s.sh"
   ],
   "env": {
     "LANG": "C"
   },
-  "load": [],
+  "load": [
+    {
+      "from": "fixtures/s.sh",
+      "to": "/in/s.sh"
+    }
+  ],
   "expect": {
-    "exitCode": 2,
-    "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "exitCode": 0,
+    "stdoutSha256": "f03c074160ad4badf0f69ae412757aa60b0a0042bc5e1db442b5a8e52dabf1f1",
     "maxInstructions": 2000000000,
     "maxWallMs": 30000
   }

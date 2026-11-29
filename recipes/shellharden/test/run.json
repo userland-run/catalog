@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "shellharden",
+    "--transform",
+    "/in/s.sh"
+  ],
+  "env": {
+    "LANG": "C"
+  },
+  "load": [
+    {
+      "from": "fixtures/s.sh",
+      "to": "/in/s.sh"
+    }
+  ],
+  "expect": {
+    "exitCode": 0,
+    "stdoutSha256": "c5061b6a26f871d0f8fd55bf0319638ea152e3ce89be7eb6d7bc632345a8a527",
+    "maxInstructions": 2000000000,
+    "maxWallMs": 30000
+  }
+}

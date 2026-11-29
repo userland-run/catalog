@@ -1,0 +1,27 @@
+{
+  "cmd": [
+    "zet",
+    "union",
+    "/in/a.txt",
+    "/in/b.txt"
+  ],
+  "env": {
+    "LANG": "C"
+  },
+  "load": [
+    {
+      "from": "fixtures/a.txt",
+      "to": "/in/a.txt"
+    },
+    {
+      "from": "fixtures/b.txt",
+      "to": "/in/b.txt"
+    }
+  ],
+  "expect": {
+    "exitCode": 0,
+    "stdoutSha256": "c45d3a272228cc542168164ba961fa622e95260bfd107eb1276940cb5209433e",
+    "maxInstructions": 2000000000,
+    "maxWallMs": 30000
+  }
+}

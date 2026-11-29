@@ -1,5 +1,5 @@
-needle one
-haystack haystack
-needle two
-haystack haystack haystack
-needle three
+alpha needle one
+beta
+gamma needle two
+NEEDLE upper
+delta 42

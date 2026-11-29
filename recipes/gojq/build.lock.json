@@ -1,0 +1,76 @@
+{
+  "artifact": {
+    "abi": "wasm32-wasip1",
+    "kind": "wasm-app",
+    "sha256": "c9fcff725d522cdbbb0349b9f568e3ea53654cf964d184d7874d43cbae6f8284",
+    "size": 8336265
+  },
+  "build": {
+    "bin": "gojq",
+    "environment": {
+      "network": "registries-only",
+      "user": "unprivileged"
+    },
+    "goPackage": "./cmd/gojq",
+    "patches": [],
+    "profile": "balanced-v1@1",
+    "source": {
+      "kind": "gomod",
+      "sha256": "e60af51ce35c663f9fdc78a2e1139c4897602f63c1deb28fca11ae2ad70e1cf9",
+      "url": "https://proxy.golang.org/github.com/itchyny/gojq/@v/v0.12.19.zip"
+    },
+    "strategy": "go",
+    "target": "wasm32-wasip1",
+    "toolchain": {
+      "digest": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7",
+      "id": "builder-1",
+      "image": {
+        "id": "sha256:c9c6357c817d7875dfb3674129c23fb6f7a9a3d7fbed1fb97ca9f87f80dac01d",
+        "ref": "userland-factory-builder:dev"
+      },
+      "versions": {
+        "arch": "arm64",
+        "base": "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+        "cargoZigbuild": "0.23.0",
+        "go": "1.27.1",
+        "id": "builder-1",
+        "node": "20.20.2",
+        "rust": "1.100.1",
+        "rustup": "1.29.3",
+        "zig": "0.13.0"
+      }
+    }
+  },
+  "buildKey": "362b69c11efbfce435ceaf98854d12546a56ba053a352c3eba9824d6bb89b55a",
+  "name": "gojq",
+  "qualification": {
+    "harness": 1,
+    "policy": "balanced-v1@1",
+    "qualificationKey": "18a89a3b1bf607b6f69c0dff4eba48d62c3038630c8ded76d66075e3fed51232",
+    "reference": {
+      "attemptId": "e8e0d07a9416b71e-ref-g2",
+      "binarySha256": "8606aa3cceda8e0c74db43dc039d1f440cbe0fd71afa6059f31993d4c55fa892",
+      "toolchain": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7"
+    },
+    "runtime": {
+      "digest": "5c3e6d473d398730c5fa782f99c096910887e4689cf3398e966529100bcce06d",
+      "nano": "0.3.0"
+    },
+    "testsDigest": "f9707bc308e5a0231a9102931d968edd8b147d174a4475e8fd0e60ef8293ce90"
+  },
+  "requested": "go:github.com/itchyny/gojq/cmd/gojq@v0.12.19",
+  "resolved": {
+    "license": "MIT",
+    "repository": "https://github.com/itchyny/gojq",
+    "source": {
+      "h1": "h1:ttXA0XCLEMoaLOz5lSeFOZ6u6Q3QxmG46vfgI4O0DEs=",
+      "kind": "gomod",
+      "module": "github.com/itchyny/gojq",
+      "sha256": "e60af51ce35c663f9fdc78a2e1139c4897602f63c1deb28fca11ae2ad70e1cf9",
+      "url": "https://proxy.golang.org/github.com/itchyny/gojq/@v/v0.12.19.zip",
+      "version": "v0.12.19"
+    }
+  },
+  "schema": 1,
+  "version": "0.12.19"
+}

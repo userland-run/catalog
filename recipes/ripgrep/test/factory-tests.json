@@ -1,0 +1,80 @@
+{
+  "_comment": "Tests this recipe was qualified with by the import factory. Expectations are the upstream reference build's exit code and stdout sha256, not nano's output. run.json holds the one the catalog pipeline checks: the functional test with the most upstream output.",
+  "tests": [
+    {
+      "id": "version",
+      "argv": [
+        "rg",
+        "--version"
+      ],
+      "fixtures": [],
+      "smoke": true,
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "15aad72c4f2e1df2066fee4961d41b2b37c5e586a404ee8f056db2b836e5a972"
+      }
+    },
+    {
+      "id": "count",
+      "argv": [
+        "rg",
+        "-c",
+        "needle",
+        "/in/corpus.txt"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/corpus.txt",
+          "to": "/in/corpus.txt"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3"
+      }
+    },
+    {
+      "id": "lines",
+      "argv": [
+        "rg",
+        "--color",
+        "never",
+        "-n",
+        "-i",
+        "needle",
+        "/in/corpus.txt"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/corpus.txt",
+          "to": "/in/corpus.txt"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "13168674b10ee5b8d0a0b9b7ca113dba654216158eea6705b7c61ecccb8d1b0a"
+      }
+    },
+    {
+      "id": "regex",
+      "argv": [
+        "rg",
+        "--color",
+        "never",
+        "-o",
+        "[a-z]+ \\d+",
+        "/in/corpus.txt"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/corpus.txt",
+          "to": "/in/corpus.txt"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "11bcdb25ab53eb7e7105af6fd36c6653713142c45103759d596fb51ef8b4afe2"
+      }
+    }
+  ]
+}

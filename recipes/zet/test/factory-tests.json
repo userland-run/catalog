@@ -1,0 +1,87 @@
+{
+  "_comment": "Tests this recipe was qualified with by the import factory. Expectations are the upstream reference build's exit code and stdout sha256, not nano's output. run.json holds the one the catalog pipeline checks: the functional test with the most upstream output.",
+  "tests": [
+    {
+      "id": "version",
+      "argv": [
+        "zet",
+        "--version"
+      ],
+      "fixtures": [],
+      "smoke": true,
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "0f1d373348d35e24ce706f60d6903a8d82be165dd2ade434ba2aa287a808edf6"
+      }
+    },
+    {
+      "id": "union",
+      "argv": [
+        "zet",
+        "union",
+        "/in/a.txt",
+        "/in/b.txt"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/a.txt",
+          "to": "/in/a.txt"
+        },
+        {
+          "from": "fixtures/b.txt",
+          "to": "/in/b.txt"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "c45d3a272228cc542168164ba961fa622e95260bfd107eb1276940cb5209433e"
+      }
+    },
+    {
+      "id": "intersect",
+      "argv": [
+        "zet",
+        "intersect",
+        "/in/a.txt",
+        "/in/b.txt"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/a.txt",
+          "to": "/in/a.txt"
+        },
+        {
+          "from": "fixtures/b.txt",
+          "to": "/in/b.txt"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "c9b0fb1fa00b3a5ce714c876c35bb18f21eed970d33d9093a3cbd7cf0c9db3dc"
+      }
+    },
+    {
+      "id": "diff",
+      "argv": [
+        "zet",
+        "diff",
+        "/in/a.txt",
+        "/in/b.txt"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/a.txt",
+          "to": "/in/a.txt"
+        },
+        {
+          "from": "fixtures/b.txt",
+          "to": "/in/b.txt"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "27dd8ed44a83ff94d557f9fd0412ed5a8cbca69ea04922d88c01184a07300a5a"
+      }
+    }
+  ]
+}

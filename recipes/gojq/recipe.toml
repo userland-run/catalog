@@ -1,10 +1,14 @@
 name = "gojq"
 version = "0.12.19"
-abi = "riscv64gc-linux-musl"
+kind = "wasm-app"
+abi = "wasm32-wasip1"
+license = "MIT"
 
 [source]
-git = "https://github.com/itchyny/gojq"
-rev = "v0.12.19"
+url = "https://proxy.golang.org/github.com/itchyny/gojq/@v/v0.12.19.zip"
+sha256 = "e60af51ce35c663f9fdc78a2e1139c4897602f63c1deb28fca11ae2ad70e1cf9"
+repository = "https://github.com/itchyny/gojq"
+requested = "go:github.com/itchyny/gojq/cmd/gojq@v0.12.19"
 
 [entrypoint]
 argv = ["gojq"]

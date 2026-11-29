@@ -1,0 +1,57 @@
+{
+  "_comment": "Tests this recipe was qualified with by the import factory. Expectations are the upstream reference build's exit code and stdout sha256, not nano's output. run.json holds the one the catalog pipeline checks: the functional test with the most upstream output.",
+  "tests": [
+    {
+      "id": "version",
+      "argv": [
+        "jj",
+        "--version"
+      ],
+      "fixtures": [],
+      "smoke": true,
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "a613e560eb3b40d210c2e36154c1f7c181c3519cc26d04396a50738faccd86ff"
+      }
+    },
+    {
+      "id": "get",
+      "argv": [
+        "jj",
+        "-i",
+        "/in/data.json",
+        "meta.total"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/data.json",
+          "to": "/in/data.json"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+      }
+    },
+    {
+      "id": "pretty",
+      "argv": [
+        "jj",
+        "-p",
+        "-i",
+        "/in/data.json",
+        "items.1"
+      ],
+      "fixtures": [
+        {
+          "from": "fixtures/data.json",
+          "to": "/in/data.json"
+        }
+      ],
+      "expect": {
+        "exitCode": 0,
+        "stdoutSha256": "77c17ba5614a085addd971b446aa57c6b849371708a79fb654f2fa6cb7ae6e01"
+      }
+    }
+  ]
+}

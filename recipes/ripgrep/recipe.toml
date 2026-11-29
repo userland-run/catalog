@@ -1,24 +1,24 @@
 name = "ripgrep"
-version = "14.1.0"
-abi = "riscv64gc-linux-musl"
-
-# The spec's running example: a Rust app. The musl target links static by default,
-# so the produced binary is a fully static RV64GC ELF.
+version = "14.1.1"
+kind = "wasm-app"
+abi = "wasm32-wasip1"
+license = "Unlicense"
 
 [source]
 git = "https://github.com/BurntSushi/ripgrep"
-rev = "14.1.0"
+rev = "14.1.1"
+requested = "github:burntsushi/ripgrep@14.1.1"
 
 [entrypoint]
 argv = ["rg"]
 env = { }
+
+[bundle]
+topics = ["Text", "Search"]
 
 [maintainer]
 name = "userland.run"
 contact = "https://github.com/userland-run/catalog"
 
 [status]
-# Feature ids this recipe reports to the userland.run status hub.
 features = ["catalog.recipe.ripgrep"]
-
-# publish

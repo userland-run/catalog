@@ -1,0 +1,74 @@
+{
+  "artifact": {
+    "abi": "wasm32-wasip1",
+    "kind": "wasm-app",
+    "sha256": "435a4e13a680b9015eeb450e2ef23df7b629c543b10ffc45945989258f40744d",
+    "size": 4738823
+  },
+  "build": {
+    "bin": "jj",
+    "environment": {
+      "network": "registries-only",
+      "user": "unprivileged"
+    },
+    "goPackage": "./cmd/jj",
+    "patches": [],
+    "profile": "balanced-v1@1",
+    "source": {
+      "commit": "edc12d8082f6012a0b3577f3421f18eb42b51a12",
+      "kind": "git",
+      "repo": "https://github.com/tidwall/jj"
+    },
+    "strategy": "go",
+    "target": "wasm32-wasip1",
+    "toolchain": {
+      "digest": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7",
+      "id": "builder-1",
+      "image": {
+        "id": "sha256:c9c6357c817d7875dfb3674129c23fb6f7a9a3d7fbed1fb97ca9f87f80dac01d",
+        "ref": "userland-factory-builder:dev"
+      },
+      "versions": {
+        "arch": "arm64",
+        "base": "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+        "cargoZigbuild": "0.23.0",
+        "go": "1.27.1",
+        "id": "builder-1",
+        "node": "20.20.2",
+        "rust": "1.100.1",
+        "rustup": "1.29.3",
+        "zig": "0.13.0"
+      }
+    }
+  },
+  "buildKey": "a1859066a2c621091b340491f02614626f4a34156d79654332993c9b1c0baf92",
+  "name": "jj",
+  "qualification": {
+    "harness": 1,
+    "policy": "balanced-v1@1",
+    "qualificationKey": "c70334e6333290693436e991d3526f770224bc0d833a791b69cbca61ab23c701",
+    "reference": {
+      "attemptId": "24531e55fb375535-ref-g1",
+      "binarySha256": "5c7384175e21fda850bd28b0ab2fdb3c2e04ee5f2f0274b43c6b72fc6651c12c",
+      "toolchain": "7ed11db7705cc2d62c8fe98d822ab95366403bdde23b17a2e03d393372514eb7"
+    },
+    "runtime": {
+      "digest": "5c3e6d473d398730c5fa782f99c096910887e4689cf3398e966529100bcce06d",
+      "nano": "0.3.0"
+    },
+    "testsDigest": "b17d1ae0f9a7fe246855ba7948446124847299e3e65de5af05844341ccfa271d"
+  },
+  "requested": "github:tidwall/jj",
+  "resolved": {
+    "license": "MIT",
+    "repository": "https://github.com/tidwall/jj",
+    "source": {
+      "commit": "edc12d8082f6012a0b3577f3421f18eb42b51a12",
+      "kind": "git",
+      "repo": "https://github.com/tidwall/jj",
+      "tag": "v1.9.2"
+    }
+  },
+  "schema": 1,
+  "version": "1.9.2"
+}
