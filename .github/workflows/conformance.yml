@@ -18,6 +18,10 @@ env:
   # Runtime pins live in tools/nano-runtime.lock.json — see publish.yml.
   NANO_VERSION: "0.3.0"
   NANO_NODE_VERSION: "0.1.0"
+  # Where the image recipes (busybox, node, the _*-fixture-test recipes) fetch
+  # their prebuilt RISC-V ELF. Their build.sh pins each asset's sha256 to this
+  # release; it is independent of the conformance runtime above.
+  NANO_RELEASE: "https://github.com/userland-run/nano/releases/download/v0.1.0"
 
 jobs:
   discover:
