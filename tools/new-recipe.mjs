@@ -21,6 +21,7 @@ import { mkdirSync, writeFileSync, existsSync, chmodSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { LEGACY_RUST, LEGACY_GO, LEGACY_C, legacyPinLine, legacyRecipeToml, legacyRunJson } from "./import/core/templates.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -59,126 +60,17 @@ function resolveSha(repo, rev) {
 const PIN = (repo, rev) => {
   const sha = resolveSha(repo, rev);
   if (!sha) console.error(`warning: could not resolve ${repo}@${rev} — set SHA in build.sh (git ls-remote ${repo} "refs/tags/${rev}^{}")`);
-  return `SHA="${sha}"  # commit ${rev} must resolve to; re-pin: git ls-remote $REPO "refs/tags/$REV^{}"`;
+  return legacyPinLine(rev, sha);
 };
 
-const RUST = (repo, rev, bin, pkg, features) => {
-  const sel = [
-    pkg ? `-p ${pkg}` : "",
-    `--bin ${bin}`,
-    features ? `--no-default-features --features ${features}` : "",
-  ].filter(Boolean).join(" ");
-  return `#!/usr/bin/env bash
-# Build ${bin} into ./out/${bin} as a static RV64GC musl ELF via cargo-zigbuild —
-# it drives the build through zig (bundles musl + a C cross-compiler) and handles
-# the musl/libgcc_s quirks that a raw "cargo build + zig linker" trips over.
-set -euo pipefail
-cd "$(dirname "$0")"
-. ../../tools/lib/recipe-pin.sh   # clone_pinned / fetch_sha256 / ensure_cargo_zigbuild (supply-chain pins)
-REPO="${repo}"
-REV="${rev}"
-${PIN(repo, rev)}
-
-ensure_cargo_zigbuild
-
-clone_pinned "$REPO" "$REV" "$SHA" .src
-cd .src
-# Add the musl target to whatever toolchain the repo PINS (rust-toolchain.toml),
-# not just the default — otherwise a pinned toolchain has no riscv64 musl std and
-# the build dies with E0463 "can't find crate for \`core\`".
-rustup target add riscv64gc-unknown-linux-musl
-cargo zigbuild --release --locked --target riscv64gc-unknown-linux-musl ${sel}
-cd ..
-mkdir -p out
-cp .src/target/riscv64gc-unknown-linux-musl/release/${bin} out/${bin}
-file out/${bin}
-`;
-};
-
-const GO = (repo, rev, bin, pkg) => `#!/usr/bin/env bash
-# Build ${bin} into ./out/${bin} as a static RV64GC ELF. CGO_ENABLED=0 makes a
-# fully static binary with no libc dependency.
-set -euo pipefail
-cd "$(dirname "$0")"
-. ../../tools/lib/recipe-pin.sh   # clone_pinned (supply-chain pin)
-REPO="${repo}"
-REV="${rev}"
-${PIN(repo, rev)}
-
-clone_pinned "$REPO" "$REV" "$SHA" .src
-cd .src
-mkdir -p ../out
-GOOS=linux GOARCH=riscv64 CGO_ENABLED=0 go build -ldflags="-s -w" -o ../out/${bin} ${pkg}
-cd ..
-file out/${bin}
-`;
-
-const C = (src, bin) => `#!/usr/bin/env bash
-# Build ${bin} into ./out/${bin} as a static RV64GC musl ELF. zig cc bundles musl
-# and cross-compiles to riscv64 with no extra toolchain.
-set -euo pipefail
-cd "$(dirname "$0")"
-export CC="zig cc -target riscv64-linux-musl"
-export AR="zig ar"
-mkdir -p out
-
-# TODO: fetch + build the source. ${src.git ? `Repo: ${src.git} @ ${src.rev}` : `Local source: ${src.path}`}
-# Single-file C app:
-#   $CC -static -march=baseline_rv64 -Oz ${src.path || "src/" + bin + ".c"} -o out/${bin}
-# Autotools/make project (clone, configure with the cross CC, make, copy):
-#   . ../../tools/lib/recipe-pin.sh && clone_pinned "$REPO" "$REV" "$SHA" .src && cd .src
-#   ./configure --host=riscv64-linux-musl CC="$CC" AR="$AR" LDFLAGS="-static" && make -j"$(nproc)"
-#   cp <built-binary> ../out/${bin}
-
-file out/${bin}
-`;
-
-function recipeToml({ name, version, lang, src, bin, topics, caveats }) {
-  const lines = [
-    `name = "${name}"`,
-    `version = "${version}"`,
-    `abi = "riscv64gc-linux-musl"`,
-    ``,
-  ];
-  if (src.git) {
-    lines.push(`[source]`, `git = "${src.git}"`, `rev = "${src.rev}"`, ``);
-  } else {
-    lines.push(`[source]`, `path = "${src.path}"`, ``);
-  }
-  lines.push(`[entrypoint]`, `argv = ["${bin}"]`, `env = { }`, ``);
-  if (topics.length) lines.push(`[bundle]`, `topics = [${topics.map((t) => `"${t}"`).join(", ")}]`, ``);
-  if (caveats.length) {
-    lines.push(`[caveats]`, ...caveats.map((c) => `${c} = true`), ``);
-  }
-  lines.push(
-    `[maintainer]`,
-    `name = "userland.run"`,
-    `contact = "https://github.com/userland-run/catalog"`,
-    ``,
-    `[status]`,
-    `features = ["catalog.recipe.${name}"]`,
-    ``,
-  );
-  return lines.join("\n");
-}
-
-function runJson(testCmd) {
-  return JSON.stringify(
-    {
-      cmd: testCmd,
-      env: { LANG: "C" },
-      load: [],
-      expect: {
-        exitCode: 0,
-        stdoutSha256: "TBD",     // fill via: node tools/capture-golden.mjs <name>
-        maxInstructions: 2000000000,
-        maxWallMs: 30000,
-      },
-    },
-    null,
-    2,
-  ) + "\n";
-}
+// The templates live in tools/import/core/templates.mjs, shared with the import
+// factory (tools/import/cli.mjs), which generates fully pinned recipes for
+// every kind from a `github:` / `cargo:` / `go:` reference.
+const RUST = (repo, rev, bin, pkg, features) => LEGACY_RUST(repo, rev, bin, pkg, features, PIN(repo, rev));
+const GO = (repo, rev, bin, pkg) => LEGACY_GO(repo, rev, bin, pkg, PIN(repo, rev));
+const C = LEGACY_C;
+const recipeToml = legacyRecipeToml;
+const runJson = legacyRunJson;
 
 function main() {
   const a = parseArgs(process.argv.slice(2));
@@ -215,4 +107,4 @@ function main() {
   if (lang === "c") console.error(`note: C recipes need the build command filled in (see the TODO in build.sh)`);
 }
 
-main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

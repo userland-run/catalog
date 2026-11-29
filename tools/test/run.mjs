@@ -120,5 +120,8 @@ const ok = (cond, msg) => { if (cond) { pass++; } else { fail++; console.error(`
   ok(verifyManifest(wmTampered, pub).ok === false, "manifest: tampering kind breaks the signature");
 }
 
+// --- Import factory (tools/import) ---
+await (await import("./import.test.mjs")).default(ok);
+
 console.log(`\ncatalog lib tests: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
