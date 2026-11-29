@@ -1,0 +1,18 @@
+{
+  "name": "@userland-run/factory",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Import factory control plane (Cloudflare Workers + Workflows + D1 + R2 + Containers).",
+  "type": "module",
+  "license": "AGPL-3.0-only OR LicenseRef-UEL",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "test": "node --no-warnings --test test/*.test.mjs",
+    "test:e2e": "node --no-warnings test/e2e-local.mjs",
+    "toolchain": "node scripts/toolchain.mjs",
+    "check": "wrangler deploy --dry-run --outdir .dry-run"
+  },
+  "devDependencies": {
+    "wrangler": "^4.148.0"
+  }
+}

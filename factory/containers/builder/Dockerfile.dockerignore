@@ -1,0 +1,6 @@
+# Build context is the catalog repo root; send only what the image copies.
+*
+!tools
+!package.json
+!package-lock.json
+tools/test

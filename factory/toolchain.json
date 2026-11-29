@@ -1,0 +1,15 @@
+{
+  "id": "builder-2",
+  "digest": "539303be46e75ff95ab1cbd6d0fadd36991c1d58c2a886128b07df90cba5544b",
+  "versions": {
+    "id": "builder-2",
+    "arch": "arm64",
+    "rust": "1.100.1",
+    "rustup": "1.29.3",
+    "zig": "0.13.0",
+    "go": "1.27.1",
+    "node": "20.20.2",
+    "cargoZigbuild": "0.23.0",
+    "base": "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
+  }
+}

@@ -1,0 +1,51 @@
+{
+  // Import factory control plane (ADR-0004). NOT DEPLOYED: every id below is a
+  // placeholder to fill in when the Cloudflare resources are created.
+  //
+  //   wrangler d1 create userland-factory
+  //   wrangler r2 bucket create userland-factory-private
+  //   wrangler d1 migrations apply userland-factory
+  //   wrangler secret put OPERATOR_TOKENS        {"<sha256 of token>":"<actor>"}
+  //   wrangler secret put ATTEMPT_TOKEN_SECRET   random, >= 32 bytes
+  //   wrangler secret put GITHUB_WEBHOOK_SECRET
+  //   wrangler secret put GITHUB_PR_TOKEN        contents+pull_requests on the catalog repo only
+  //   wrangler secret put GITHUB_TOKEN           optional: read-only, raises the API rate limit
+  //
+  // Images are built from the catalog repo root (the Dockerfiles copy tools/).
+  "name": "userland-factory",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-11-28",
+  "observability": { "enabled": true },
+  "vars": {
+    "PUBLIC_URL": "https://factory.example.invalid",
+    "CATALOG_REPO": "userland-run/catalog",
+    "CATALOG_BASE_BRANCH": "main",
+    "BUILD_CONCURRENCY": "3",
+    "DAILY_IMPORTS_PER_ACTOR": "20",
+    "DAILY_IMPORTS_GLOBAL": "50"
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "userland-factory", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+  ],
+  // Private staging only. The public CAS / index bucket is deliberately NOT
+  // bound here: nothing in this Worker can write to distribution (ADR-0008, 0011).
+  "r2_buckets": [
+    { "binding": "STAGING", "bucket_name": "userland-factory-private" }
+  ],
+  "workflows": [
+    { "name": "userland-import", "binding": "IMPORT", "class_name": "ImportWorkflow" }
+  ],
+  "containers": [
+    { "class_name": "BuilderContainer", "image": "./containers/builder/Dockerfile", "image_build_context": "..", "max_instances": 3 },
+    { "class_name": "QualifierContainer", "image": "./containers/qualifier/Dockerfile", "image_build_context": "..", "max_instances": 3 }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "BUILDER", "class_name": "BuilderContainer" },
+      { "name": "QUALIFIER", "class_name": "QualifierContainer" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["BuilderContainer", "QualifierContainer"] }
+  ]
+}
