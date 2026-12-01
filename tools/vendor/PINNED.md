@@ -1,9 +1,20 @@
 # Vendored from userland-run/nano
 
-These files are copied verbatim from the nano runtime so the conformance runner
-reuses the exact MemFS + FS_PENDING bridge nano ships. Re-sync on every nano
-release and bump `tools/nano-syscalls.json` to match.
+The conformance runner (`tools/nano-conformance.mjs`) answers the guest's
+forwarded syscalls with nano's own single-process dispatcher and MemFS, copied
+verbatim at their nano paths under `nano/`. Re-sync at every nano release the
+runtime lock (`tools/nano-runtime.lock.json` `elf`) moves to, and re-pin
+`tools/nano-syscalls.json`:
 
-| file | source | nano version |
-|------|--------|--------------|
-| memfs.mjs | nano/kernel/vfs/memfs.mjs (tag v0.3.0) | 0.3.0 |
+    bash tools/vendor/sync-nano.sh v1.2.3
+
+nano ref: `63372fa`
+
+| file | sha256 |
+|------|--------|
+| nano/test/lib/harness-fs.mjs | aada9701fc8e586a22c579bcf556fe5b65824f641111d6a5da7ef8ca770430f3 |
+| nano/runners/riscv/host/vectored.mjs | 25d4657353d9c486d984ff4ee9d5045830e8229d892ef5938309200896d3fe40 |
+| nano/runners/riscv/host/utimens.mjs | ee09ce09c50675ab8759f3dac1d0ed3101b4db997edb3d3f9d67fb142020fa89 |
+| nano/runners/riscv/host/statfs.mjs | 4e7a7920b8030fe3c932a2ed1ab405775e532c87dcadcd7e68e501c1b4799c90 |
+| nano/kernel/vfs/memfs.mjs | 1b504d0911c4f22b2311e7001990e285afcbd9ccb7912d070640d89d5c195d8a |
+| nano/kernel/errno.mjs | 91a9dc575b05241b90997e40f81e765814f670ad060555d4fc3aa90a4fdc93db |

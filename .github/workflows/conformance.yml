@@ -30,6 +30,9 @@ jobs:
       recipes: ${{ steps.list.outputs.recipes }}
     steps:
       - uses: actions/checkout@v4
+      # The conformance runner's dispatcher and MemFS are nano's, verbatim.
+      - name: Vendored nano files match tools/vendor/PINNED.md
+        run: bash tools/vendor/sync-nano.sh --check
       - id: list
         run: |
           # Emit a JSON array of ALL recipe names for the matrix, minus quarantined
