@@ -146,7 +146,11 @@ export async function runPass({ wasmPath, elf, run, recipeDir, treeDir }) {
         for (let i = 0; i < b.length; i++) b[i] = Math.floor(rand() * 256);
       },
       host_now_ms() { return FROZEN_EPOCH_MS; },
-      host_pipe_state() { return 0; }, // one process here: no pipe has another end
+      // Every pipe empty with both ends open, as nano's own harness (test/run.mjs)
+      // reports: this runner keeps no pipe buffers. 0 would mean "no writer", so
+      // every read end would poll as EOF and node's libuv, which polls its own
+      // pipe, would spin in epoll_pwait/read until the instruction cap.
+      host_pipe_state() { return (1 << 24) | (1 << 25); },
       console_write(fd, ptr, len) {
         const bytes = new Uint8Array(memory.buffer.slice(ptr, ptr + len));
         if (fd === 2) stderrChunks.push(bytes); else stdoutChunks.push(bytes);
