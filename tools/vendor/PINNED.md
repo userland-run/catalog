@@ -8,7 +8,7 @@ runtime lock (`tools/nano-runtime.lock.json` `elf`) moves to, and re-pin
 
     bash tools/vendor/sync-nano.sh v1.2.3
 
-nano ref: `63372fa`
+nano ref: `v1.0.0-rc.3`
 
 | file | sha256 |
 |------|--------|
