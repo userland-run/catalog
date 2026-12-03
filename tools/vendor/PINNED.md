@@ -8,11 +8,11 @@ runtime lock (`tools/nano-runtime.lock.json` `elf`) moves to, and re-pin
 
     bash tools/vendor/sync-nano.sh v1.2.3
 
-nano ref: `v1.0.0-rc.3`
+nano ref: `v1.0.0-rc.4`
 
 | file | sha256 |
 |------|--------|
-| nano/test/lib/harness-fs.mjs | aada9701fc8e586a22c579bcf556fe5b65824f641111d6a5da7ef8ca770430f3 |
+| nano/test/lib/harness-fs.mjs | 795ccac38ee4f8bb6583b01a4d98eb18de3ce856b376f91dbccb1b22e5d52c84 |
 | nano/runners/riscv/host/vectored.mjs | 25d4657353d9c486d984ff4ee9d5045830e8229d892ef5938309200896d3fe40 |
 | nano/runners/riscv/host/utimens.mjs | ee09ce09c50675ab8759f3dac1d0ed3101b4db997edb3d3f9d67fb142020fa89 |
 | nano/runners/riscv/host/statfs.mjs | 4e7a7920b8030fe3c932a2ed1ab405775e532c87dcadcd7e68e501c1b4799c90 |
