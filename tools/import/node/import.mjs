@@ -30,6 +30,10 @@ import { ensureRuntime, loadRuntimeLock, stageRuntime } from "./runtime.mjs";
 import { imageToolchain, runInContainer, DEFAULT_IMAGE } from "./docker.mjs";
 import { qualifyAttempt } from "./qualify.mjs";
 import { REQUEST_SCHEMA } from "./executor.mjs";
+import { triage, knowledgeDigest } from "../core/triage/index.mjs";
+import { gatherEvidence } from "../core/triage/evidence.mjs";
+import { profilesFor } from "../engines/profiles.mjs";
+import "../core/triage/extractors.mjs";
 
 export const CATALOG_ROOT = pathResolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -60,6 +64,8 @@ export function loadImport(key, root = CATALOG_ROOT) {
  *   image                  builder image
  *   force                  re-run even if a finished job exists for this key
  *   select                 target to select instead of the default order
+ *   allTargets             keep building after the first qualified target (measurements)
+ *   forceEngines           engines to attempt even if triage rules them out
  *   root                   catalog root (default: this checkout)
  *   log                    (line) => void
  */
@@ -78,11 +84,17 @@ export async function runImport(refString, opts = {}) {
   const name = opts.name || resolved.name;
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name)) throw Object.assign(new Error(`bad recipe name ${JSON.stringify(name)}`), { code: "invalid-name" });
 
-  // ---- runtime + plan ------------------------------------------------------
+  // ---- runtime + triage + plan ----------------------------------------------
   const rlock = loadRuntimeLock(join(root, "tools", "nano-runtime.lock.json"));
+  // Feasibility triage (ADR-0018): which engines can this app run on? Static
+  // evidence only — no container has been started yet.
+  const profiles = profilesFor(rlock);
+  const evidence = await gatherEvidence(resolved, { fetchFn: opts.fetchFn, githubToken: process.env.GITHUB_TOKEN || process.env.GH_TOKEN });
+  const tri = triage({ resolved, evidence, profiles });
+  for (const e of tri.engines) log(`triage ${e.engine}: ${e.verdict}${e.reasons.length ? ` — ${e.reasons.map((r) => r.detail).join("; ")}` : ""}`);
   const prebuiltVerified = (resolved.prebuilt || []).filter((p) => /^[0-9a-f]{64}$/.test(p.sha256 || ""));
   const p = plan(resolved, policy, {
-    nanoVersion: rlock.elf, bin: opts.bin, goPackage: opts.goPackage, targets: opts.targets,
+    triage: tri, force: opts.forceEngines, bin: opts.bin, goPackage: opts.goPackage, targets: opts.targets,
     features: opts.features, noDefaultFeatures: opts.noDefaultFeatures, cargoPackage: opts.cargoPackage,
     prebuiltVerified,
   });
@@ -99,7 +111,8 @@ export async function runImport(refString, opts = {}) {
   const key = await importKey({
     requested: resolved.requested, resolved, targets, policy,
     testsDigest: await testsDigest(tests, fixtureHashes),
-    options: { name, bin: p.bin, goPackage: opts.goPackage ?? null, cargoPackage: opts.cargoPackage ?? null, features: opts.features ?? null, noDefaultFeatures: !!opts.noDefaultFeatures },
+    options: { name, bin: p.bin, goPackage: opts.goPackage ?? null, cargoPackage: opts.cargoPackage ?? null, features: opts.features ?? null, noDefaultFeatures: !!opts.noDefaultFeatures, forceEngines: opts.forceEngines ?? null, allTargets: !!opts.allTargets },
+    knowledge: await knowledgeDigest(profiles),
   });
   const dir = join(paths.imports, key.slice(0, 16));
   const recordPath = join(dir, "import.json");
@@ -126,8 +139,8 @@ export async function runImport(refString, opts = {}) {
   const report = {
     schema: 1, app: name, version: resolved.version, requested: resolved.requested, importKey: key,
     resolved: { source: resolved.source, license: resolved.license, repository: resolved.repository },
-    license, policy: policyTag(policy), notes: [...(resolved.notes || [])],
-    attempts: [], skipped: p.skipped, status: "incompatible", selected: null,
+    license, policy: policyTag(policy), notes: [...(resolved.notes || []), ...tri.notes],
+    triage: tri.engines, attempts: [], skipped: p.skipped, status: "incompatible", selected: null,
   };
   const finish = (status) => {
     report.status = status;
@@ -138,7 +151,8 @@ export async function runImport(refString, opts = {}) {
   };
 
   if (p.attempts.length === 0) {
-    report.notes.push("no build was attempted: every target is blocked for this ecosystem on the pinned runtime");
+    report.notes.push("no build was attempted: the triage found no viable engine (see the triage table for what each engine lacks)");
+    report.failure = { class: "no-viable-engine" };
     return finish("incompatible");
   }
 
@@ -228,6 +242,13 @@ export async function runImport(refString, opts = {}) {
     entry.lock = lock;
     log(`  ${q.status}${q.reason ? ` — ${q.reason}` : ""}`);
     save("building");
+    // One runner per app version (ADR-0016): once a target qualifies, the
+    // remaining ones would only cost containers. Record them as not needed.
+    if (q.status === "qualified" && !opts.allTargets && !opts.select) {
+      for (const rest of p.attempts.filter((x) => x.index > a.index))
+        report.attempts.push({ target: rest.target, strategy: rest.strategy, kind: rest.kind, status: "skipped", reason: `not built: ${a.target} qualified first` });
+      break;
+    }
   }
 
   // ---- select --------------------------------------------------------------
@@ -239,7 +260,7 @@ export async function runImport(refString, opts = {}) {
   } else selected = qualified[0] || null;
 
   if (selected) {
-    report.selected = { target: selected.target, reason: opts.select ? "operator choice" : `first qualifying target in ${policyTag(policy)} order` };
+    report.selected = { target: selected.target, reason: opts.select ? "operator choice" : `first target to qualify in triage order (${policyTag(policy)})` };
     const recipeDir = join(dir, "recipe", name);
     rmSync(join(dir, "recipe"), { recursive: true, force: true });
     mkdirSync(join(recipeDir, "test"), { recursive: true });

@@ -24,6 +24,8 @@
 //        POST /run {request, callback:{url, token}}  → 202, runs in the background
 //        GET  /status                                → current attempt state
 //        GET  /healthz
+//      With EXECUTOR_EXIT_AFTER_ATTEMPT=1 the process exits once the attempt's
+//      result has been delivered, so the container stops (and stops billing).
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -273,6 +275,7 @@ async function cliRun([reqPath, storeDir]) {
 
 function serve() {
   const port = Number(process.env.PORT || 8080);
+  const exitAfterAttempt = process.env.EXECUTOR_EXIT_AFTER_ATTEMPT === "1";
   let current = null; // { attemptId, fencing, state, startedAt, abort }
   const json = (res, code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
   const server = createServer((req, res) => {
@@ -303,18 +306,33 @@ function serve() {
         current = { attemptId: request.attemptId, fencing: request.fencing, state: "starting", startedAt: Date.now(), abort };
         json(res, 202, { accepted: true });
         const store = new HttpStore(callback.url, callback.token);
-        const post = (result) => fetch(`${callback.url.replace(/\/$/, "")}/result`, {
+        const cbBase = callback.url.replace(/\/$/, "");
+        const post = (result) => fetch(`${cbBase}/result`, {
           method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${callback.token}` }, body: JSON.stringify(result),
         });
+        // Heartbeat: right away, then every 30 s while the attempt runs. The
+        // control plane fails a running attempt whose heartbeat stops.
+        const beat = () => fetch(`${cbBase}/heartbeat`, { method: "POST", headers: { authorization: `Bearer ${callback.token}` } }).catch(() => {});
+        beat();
+        const beats = setInterval(beat, 30_000);
         runAttempt(request, store, { signal: abort.signal, onProgress: (s) => { current.state = s; } })
           .catch((e) => ({ schema: REQUEST_SCHEMA, attemptId: request.attemptId, fencing: request.fencing, kind: request.kind, status: "failed", failure: { class: "executor", retryable: true, detail: String(e.message || e).slice(0, 300) } }))
           .then(async (result) => {
+            clearInterval(beats);
             current.state = "done";
             // The control plane also reconciles from durable state, so a lost
             // callback is recoverable; still retry a few times here.
-            for (let i = 0; i < 5; i++) {
-              try { const r = await post(result); if (r.ok || r.status === 409) return; } catch { /* retry */ }
-              await new Promise((ok) => setTimeout(ok, 1000 * 2 ** i));
+            try {
+              for (let i = 0; i < 5; i++) {
+                try { const r = await post(result); if (r.ok || r.status === 409) return; } catch { /* retry */ }
+                await new Promise((ok) => setTimeout(ok, 1000 * 2 ** i));
+              }
+            } finally {
+              // On Cloudflare a container is billed while it runs, and each
+              // container serves exactly one attempt. Exiting once the result is
+              // handed over (or given up on) stops the instance right away
+              // instead of after the inactivity timeout.
+              if (exitAfterAttempt) process.exit(0);
             }
           });
       });

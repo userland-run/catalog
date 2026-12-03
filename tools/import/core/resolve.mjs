@@ -217,6 +217,54 @@ export async function resolveGo(ref, opts = {}) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// npm
+// ---------------------------------------------------------------------------
+
+export const NPM = "https://registry.npmjs.org";
+/** Registry path of a (possibly scoped) package name. */
+export const npmPath = (name) => name.replace("/", "%2f");
+/** "sha512-<base64>" → hex, or null. */
+export function integrityHex(integrity) {
+  const m = /^sha512-([A-Za-z0-9+/=]+)$/.exec(integrity || "");
+  if (!m) return null;
+  const bin = atob(m[1]);
+  return Array.from(bin, (c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+}
+
+export async function resolveNpm(ref, opts = {}) {
+  let doc;
+  try { doc = await fetchJson(`${NPM}/${npmPath(ref.name)}/${ref.version || "latest"}`, { ...opts, maxBytes: 4 * 1024 * 1024 }); }
+  catch (e) { if (e.code === "not-found") throw new ResolveError("not-found", `npm package ${ref.name}${ref.version ? `@${ref.version}` : ""} not found`); throw e; }
+  const version = doc.version;
+  const sha512 = integrityHex(doc.dist?.integrity);
+  if (!sha512) throw new ResolveError("upstream-error", `npm returned no sha512 integrity for ${ref.name}@${version}`);
+  const bin = typeof doc.bin === "string" ? { [ref.name.replace(/^@[^/]+\//, "")]: doc.bin } : doc.bin || {};
+  const bins = Object.keys(bin);
+  if (bins.length === 0) throw new ResolveError("no-binary", `${ref.name}@${version} declares no "bin": it is a library, not a command-line app`);
+  const scripts = doc.scripts || {};
+  const repo = typeof doc.repository === "string" ? doc.repository : doc.repository?.url || null;
+  return {
+    ecosystem: "npm",
+    name: (bins.includes(ref.name.replace(/^@[^/]+\//, "")) ? ref.name.replace(/^@[^/]+\//, "") : bins[0]).toLowerCase().replace(/[^a-z0-9._-]/g, "-"),
+    version,
+    license: typeof doc.license === "string" ? doc.license : doc.license?.type || null,
+    repository: repo ? repo.replace(/^git\+/, "").replace(/\.git$/, "") : null,
+    source: { kind: "npm", name: ref.name, version, url: doc.dist.tarball, integrity: doc.dist.integrity, sha512 },
+    bins,
+    npm: {
+      bin,
+      type: doc.type || "commonjs",
+      engines: doc.engines || null,
+      dependencies: doc.dependencies || {},
+      optionalDependencies: doc.optionalDependencies || {},
+      hasInstallScript: !!(scripts.preinstall || scripts.install || scripts.postinstall || doc.gypfile),
+    },
+    prebuilt: [],
+    notes: doc.deprecated ? [`deprecated upstream: ${String(doc.deprecated).slice(0, 200)}`] : [],
+  };
+}
+
 /** Resolve a parsed reference. `opts`: { fetchFn, githubToken }. */
 export async function resolve(ref, opts = {}) {
   const requested = formatRef(ref);
@@ -224,6 +272,7 @@ export async function resolve(ref, opts = {}) {
   if (ref.type === "github") r = await resolveGithub(ref, opts);
   else if (ref.type === "cargo") r = await resolveCargo(ref, opts);
   else if (ref.type === "go") r = await resolveGo(ref, opts);
+  else if (ref.type === "npm") r = await resolveNpm(ref, opts);
   else throw new ResolveError("invalid-ref", `unsupported reference type ${ref.type}`);
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(r.name)) throw new ResolveError("invalid-name", `derived app name ${JSON.stringify(r.name)} is not a valid recipe name`);
   return { requested, ...r };

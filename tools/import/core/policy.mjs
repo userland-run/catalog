@@ -15,28 +15,17 @@ const MiB = 1024 * 1024;
 export const POLICIES = {
   "balanced-v1": {
     id: "balanced-v1",
-    revision: 1,
-    // Attempt order per ecosystem. The order is also the default selection order
-    // among qualifying candidates until measured ranking exists (ADR-0016).
+    // 2: feasibility triage (ADR-0018) decides which targets are attempted; the
+    //    former knownBlockers list lives in the engine profiles and knowledge base.
+    revision: 2,
+    // Targets the policy allows per ecosystem. Which of them are attempted, and
+    // in what order, comes from the triage (core/triage/); this order is the
+    // tie-break and the default selection order (ADR-0016).
     targets: {
       rust: ["wasm32-wasip1", "riscv64gc-linux-musl"],
       go: ["wasm32-wasip1", "riscv64gc-linux-musl"],
     },
     maxAttempts: 3,
-    // Combinations known to fail on the pinned nano runtime. The planner skips
-    // them and records the reason instead of spending a build. Each entry is
-    // evidence for runtime planning (ADR-0012), not something the factory fixes.
-    knownBlockers: [
-      {
-        ecosystem: "go",
-        target: "riscv64gc-linux-musl",
-        nano: ["0.1.0", "0.3.0"],
-        code: "go-runtime-arena-mmap",
-        detail: "Go's runtime fails at startup on the RISC-V runner while reserving/mapping its heap arena " +
-          "(nano 0.1.0: 'out of memory: cannot allocate 4194304-byte block'; nano 0.3.0: 'cannot map pages in arena address space'). " +
-          "Measured 2026-11-28 with gojq v0.12.19 built by go1.27.1.",
-      },
-    ],
     // SPDX identifiers eligible for automatic candidate generation. Anything else
     // (or an unknown licence) is not rejected but marked for explicit review.
     licenses: [

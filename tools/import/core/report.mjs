@@ -37,8 +37,11 @@ const FAILURE_RULES = [
   { cls: "pin-mismatch", retryable: false, re: /(sha256 mismatch for|upstream tag moved; refusing to build|expected a 40-hex commit sha|expected a 64-hex sha256)/ },
   { cls: "missing-lockfile", retryable: false, re: /(the lock file .* needs to be updated but --locked was passed|cannot (create|update) the lock file .* because --locked was passed|--locked was passed to prevent this|Cargo\.lock.*(not found|does not exist))/i },
   { cls: "toolchain-too-old", retryable: false, re: /(requires rustc \d|is not supported by the current version of (rustc|Cargo)|requires go >= ?\d|go\.mod requires go >= ?\d|note: module requires Go \d|feature `edition\d+` is required)/i },
+  // Before the generic build-script rule: a failing allocator build script is
+  // its own, well-understood case (jemalloc does not cross-compile to riscv64 musl).
+  { cls: "allocator", retryable: false, re: /failed to run custom build command for `(tikv-jemalloc-sys|jemalloc-sys|libmimalloc-sys|mimalloc-sys) v/ },
+  { cls: "toolchain-limit", retryable: false, re: /(function too big|exceeds 65536 blocks)/ },
   { cls: "c-dependency", retryable: false, re: /(failed to run custom build command for|could not find native static library|pkg-config (has not been|exited)|cmake.*not (found|installed)|fatal error: .*\.h: No such file|CGO_ENABLED|cgo: C compiler|requires cgo|build constraints exclude all Go files.*\bcgo\b)/i },
-  { cls: "allocator", retryable: false, re: /(jemalloc|mimalloc|tikv-jemalloc)/i },
   { cls: "unsupported-target", retryable: false, re: /(build constraints exclude all Go files|unsupported GOOS\/GOARCH|can't find crate for `std`|target (may not be|is not) (installed|supported)|is not supported on this (target|platform)|compile_error!.*(target|platform|wasm|wasi)|undefined: syscall\.|could not find `(unix|sys|imp|os)` in|unresolved import `(std::os::unix|libc|nix)|cannot find (function|value|type) .* in (module|crate) `(libc|sys|imp)`|not supported on wasm|wasip1.*not supported)/i },
   // A dependency that has no implementation for the target OS/arch: its
   // platform files are excluded, leaving the symbols they define undefined.
@@ -57,11 +60,32 @@ export function classifyFailure(log, { timedOut = false } = {}) {
       const start = text.lastIndexOf("\n", m.index) + 1;
       let end = text.indexOf("\n", m.index);
       if (end < 0) end = text.length;
-      return { class: r.cls, retryable: r.retryable, detail: text.slice(start, end).trim().slice(0, 300) };
+      const culprit = r.retryable ? null : attributeFailure(text);
+      return { class: r.cls, retryable: r.retryable, detail: text.slice(start, end).trim().slice(0, 300), ...(culprit ? { culprit } : {}) };
     }
   }
   const last = text.trim().split("\n").filter(Boolean).pop() || "";
   return { class: "unknown", retryable: false, detail: last.slice(0, 300) };
+}
+
+/**
+ * Name the dependency a deterministic build failure comes from, when the log
+ * says so. This is what turns a failure into a knowledge-base proposal
+ * (ADR-0018): "<package>@<version> fails on <engine> because …".
+ * @returns {{ecosystem, package, version}|null}
+ */
+export function attributeFailure(log) {
+  // Go: the failing file lives in the module cache: …/pkg/mod/<module>@<version>/<file>.go:L:C: …
+  // Module paths are case-encoded there ('!x' = 'X').
+  let m = /\/pkg\/mod\/([^@\s]+)@(v[^/\s]+)\/[^\s:]+\.go:\d+:\d+: /.exec(log);
+  if (m) return { ecosystem: "go", package: m[1].replace(/!([a-z])/g, (_, c) => c.toUpperCase()), version: m[2] };
+  // Rust: a dependency's build script failed.
+  m = /failed to run custom build command for `([A-Za-z0-9_-]+) v([0-9][^`\s]*)`/.exec(log);
+  if (m) return { ecosystem: "rust", package: m[1], version: m[2] };
+  // Rust: a compile error located in a registry crate's source.
+  m = /error(?:\[E\d+\])?: [^\n]*\n\s*--> [^\n]*\/registry\/src\/[^/\n]+\/([A-Za-z0-9_-]+?)-(\d+\.\d+\.\d+[^/\n]*)\//.exec(log);
+  if (m) return { ecosystem: "rust", package: m[1], version: m[2] };
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -100,6 +124,17 @@ export function renderReport(r) {
   L.push(`- **Result:** **${r.status}**` + (r.selected ? ` — selected target \`${r.selected.target}\` (${r.selected.reason})` : ""), ``);
   if (r.notes?.length) { L.push(...r.notes.map((n) => `> ${n}`), ``); }
 
+  if (r.triage?.length) {
+    // Feasibility triage (ADR-0018): decided before any container started.
+    L.push(`## Engines (triage)`, ``, `| Engine | Verdict | Why | Would change it |`, `|---|---|---|---|`);
+    for (const e of r.triage) {
+      const why = e.reasons?.length ? e.reasons.map((x) => x.detail).join("; ") : "no evidence against it";
+      const un = (e.unblockedBy || []).map((u) => u.detail).join("; ");
+      L.push(`| ${e.engine} | **${e.verdict}** | ${esc(why)} | ${esc(un || "—")} |`);
+    }
+    L.push(``);
+  }
+
   L.push(`## Targets`, ``, `| Target | Strategy | Status | Artifact | Size | Compressed | Reason |`, `|---|---|---|---|---|---|---|`);
   for (const a of r.attempts || []) {
     L.push(`| \`${a.target}\` | ${a.strategy} | **${a.status}** | ${short(a.artifact?.sha256)} | ${kb(a.artifact?.size)} | ${kb(a.metrics?.compressedBytes)} | ${esc(a.reason || "")} |`);
@@ -126,11 +161,17 @@ export function renderReport(r) {
     if (a.imports?.length) L.push(`WASI imports: ${a.imports.join(", ")}`, ``);
   }
 
+  if (r.proposedRules?.length) {
+    L.push(`## Proposed knowledge rules`, ``,
+      `A build failed deterministically in a dependency. Adding the rule below to \`tools/import/knowledge/rules.mjs\` lets the triage rule this engine out for every app that uses it, before any container starts (ADR-0018).`, ``,
+      "```js", ...r.proposedRules.map((x) => JSON.stringify(x) + ","), "```", ``);
+  }
+
   L.push(`## Coverage and limits`, ``);
   L.push(`- A passing fixture shows agreement with the upstream reference build on the tested commands only; it does not show every code path works.`);
   L.push(`- Expected output is the sha256 of the reference build's stdout. No normalization is applied; stderr is not compared.`);
   L.push(`- G7 (browser install and run) is ${(r.attempts || []).some((a) => a.gates?.G7?.status === "pass") ? "recorded above" : "not part of this report"}.`);
-  if (r.selected) L.push(`- Target selection is the policy's default order among qualifying candidates, not a measured ranking (ADR-0016). Review it.`);
+  if (r.selected) L.push(`- The selected target is the first to qualify in triage order (most likely, then cheapest engine); later targets were not built (ADR-0016, ADR-0018). Review it.`);
   L.push(``);
   return L.join("\n");
 }

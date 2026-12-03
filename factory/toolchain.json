@@ -1,9 +1,9 @@
 {
   "id": "builder-2",
-  "digest": "539303be46e75ff95ab1cbd6d0fadd36991c1d58c2a886128b07df90cba5544b",
+  "digest": "c52680797c03cdb6e7d450412b6b02308dc3a87d90b89bdc6f53328ba79cb563",
   "versions": {
     "id": "builder-2",
-    "arch": "arm64",
+    "arch": "amd64",
     "rust": "1.100.1",
     "rustup": "1.29.3",
     "zig": "0.13.0",

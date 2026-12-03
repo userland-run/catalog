@@ -70,13 +70,21 @@ const toRun = (test) => ({
   ...(test.stdin !== undefined ? { stdin: test.stdin } : {}),
 });
 
+// Each pass allocates a fresh guest memory (1 GiB by default, shared, so it is
+// only freed by a full GC). Without an explicit collection between passes the
+// qualifier's peak grows with every test (measured: 6.3 GB for 3 tests). The
+// qualifier image runs node with --expose-gc; elsewhere this is a no-op.
+function releaseMemory() { globalThis.gc?.(); }
+
 async function runElfTest(test, artifactBytes, runtimeFiles, fixturesDir) {
   const recipeDir = stageFixtures(test, fixturesDir);
   try {
     const run = toRun(test);
     const plain = await runPass({ wasmPath: runtimeFiles["nano.min.wasm"], elf: artifactBytes, run, recipeDir });
+    releaseMemory();
     // Trace pass: the per-syscall coverage only nano.trace.wasm reports.
     const trace = await runPass({ wasmPath: runtimeFiles["nano.trace.wasm"], elf: artifactBytes, run, recipeDir });
+    releaseMemory();
     return { ...plain, syscalls: trace.syscalls || {}, traceExitCode: trace.exitCode, traceStdoutSha256: trace.stdoutSha256 };
   } finally {
     rmSync(recipeDir, { recursive: true, force: true });
@@ -99,6 +107,7 @@ async function runWasmTest(test, artifactPath, appName, wasmDir, fixturesDir) {
     return { loaded: false, exitCode: null, stdoutSha256: null, faulted: true, enosys: false, syscalls: {}, instructions: 0, wallMs: Date.now() - started, stderrPreview: String(e.message || e).slice(0, 2000) };
   } finally {
     rmSync(recipeDir, { recursive: true, force: true });
+    releaseMemory();
   }
 }
 

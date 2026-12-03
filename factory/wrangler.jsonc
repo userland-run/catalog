@@ -1,31 +1,44 @@
 {
-  // Import factory control plane (ADR-0004). NOT DEPLOYED: every id below is a
-  // placeholder to fill in when the Cloudflare resources are created.
+  // Import factory control plane (ADR-0004).
   //
-  //   wrangler d1 create userland-factory
-  //   wrangler r2 bucket create userland-factory-private
-  //   wrangler d1 migrations apply userland-factory
-  //   wrangler secret put OPERATOR_TOKENS        {"<sha256 of token>":"<actor>"}
-  //   wrangler secret put ATTEMPT_TOKEN_SECRET   random, >= 32 bytes
-  //   wrangler secret put GITHUB_WEBHOOK_SECRET
-  //   wrangler secret put GITHUB_PR_TOKEN        contents+pull_requests on the catalog repo only
-  //   wrangler secret put GITHUB_TOKEN           optional: read-only, raises the API rate limit
+  // Resources (created 2026-11-30, location hint WEUR):
+  //   wrangler d1 create userland-factory --location weur
+  //   wrangler r2 bucket create userland-factory-private --location weur
+  //   wrangler r2 bucket lifecycle add userland-factory-private expire-staging --expire-days 30 --abort-multipart-days 1
+  //   wrangler d1 migrations apply userland-factory --remote
+  // Secrets (wrangler secret put <NAME>, or deploy --secrets-file):
+  //   OPERATOR_TOKENS        {"<sha256 of token>":"<actor>"}
+  //   ATTEMPT_TOKEN_SECRET   random, >= 32 bytes
+  //   GITHUB_WEBHOOK_SECRET  shared with the catalog repo's webhook
+  //   GITHUB_PR_TOKEN        contents+pull_requests on the catalog repo only
+  //   GITHUB_TOKEN           optional: read-only, raises the API rate limit
   //
-  // Images are built from the catalog repo root (the Dockerfiles copy tools/).
+  // Cost: containers run one attempt each and exit when it is done (see
+  // src/container.mjs for sizes); BUILD_CONCURRENCY and the daily caps bound
+  // how many can run at all. Images are built from the catalog repo root (the
+  // Dockerfiles copy tools/) for linux/amd64.
   "name": "userland-factory",
   "main": "src/index.mjs",
   "compatibility_date": "2026-11-28",
+  // One public entry point: the custom domain (Cloudflare creates its DNS
+  // record and certificate). workers.dev and preview URLs are off.
+  "routes": [{ "pattern": "factory.userland.run", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
   "observability": { "enabled": true },
+  // The triage step reads dependency sources in the Worker (no container):
+  // measured up to ~2.5 s CPU and ~72 MiB for a 30-package Go app (mlr).
+  "limits": { "cpu_ms": 60000 },
   "vars": {
-    "PUBLIC_URL": "https://factory.example.invalid",
+    "PUBLIC_URL": "https://factory.userland.run",
     "CATALOG_REPO": "userland-run/catalog",
     "CATALOG_BASE_BRANCH": "main",
-    "BUILD_CONCURRENCY": "3",
-    "DAILY_IMPORTS_PER_ACTOR": "20",
-    "DAILY_IMPORTS_GLOBAL": "50"
+    "BUILD_CONCURRENCY": "1",
+    "DAILY_IMPORTS_PER_ACTOR": "10",
+    "DAILY_IMPORTS_GLOBAL": "10"
   },
   "d1_databases": [
-    { "binding": "DB", "database_name": "userland-factory", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "userland-factory", "database_id": "c7f4292f-d71b-4252-a7a7-9c9053496568", "migrations_dir": "migrations" }
   ],
   // Private staging only. The public CAS / index bucket is deliberately NOT
   // bound here: nothing in this Worker can write to distribution (ADR-0008, 0011).
@@ -35,9 +48,13 @@
   "workflows": [
     { "name": "userland-import", "binding": "IMPORT", "class_name": "ImportWorkflow" }
   ],
+  // `durable_object` scheduling policy: image and instance size are chosen at
+  // start() in src/container.mjs. The policy cannot be changed after creation.
   "containers": [
-    { "class_name": "BuilderContainer", "image": "./containers/builder/Dockerfile", "image_build_context": "..", "max_instances": 3 },
-    { "class_name": "QualifierContainer", "image": "./containers/qualifier/Dockerfile", "image_build_context": "..", "max_instances": 3 }
+    { "class_name": "BuilderContainer", "scheduling_policy": "durable_object",
+      "images": { "builder": { "dockerfile": "./containers/builder/Dockerfile", "build_context": ".." } } },
+    { "class_name": "QualifierContainer", "scheduling_policy": "durable_object",
+      "images": { "qualifier": { "dockerfile": "./containers/qualifier/Dockerfile", "build_context": ".." } } }
   ],
   "durable_objects": {
     "bindings": [

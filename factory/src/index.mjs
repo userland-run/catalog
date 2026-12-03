@@ -6,10 +6,12 @@
 // stays in the catalog's GitHub workflow (ADR-0008).
 
 import { handle } from "./api.mjs";
+import runtimeLock from "../../tools/nano-runtime.lock.json";
 
 export { ImportWorkflow } from "./workflow.mjs";
 export { BuilderContainer, QualifierContainer } from "./container.mjs";
 
 export default {
-  fetch: (request, env, ctx) => handle(request, env, ctx),
+  // The runtime lock rides along so /v1/triage judges against the pinned runtime.
+  fetch: (request, env, ctx) => handle(request, env, Object.assign(ctx || {}, { runtimeLock })),
 };

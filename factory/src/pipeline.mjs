@@ -31,6 +31,15 @@ import { plan, normalizeTests, choosePrimary } from "../../tools/import/core/pla
 import { buildScript, referenceScript, recipeToml, runJson } from "../../tools/import/core/templates.mjs";
 import { importKey, buildInputs, buildKey, serializeLock, runtimeDigestOf } from "../../tools/import/core/lock.mjs";
 import { renderReport } from "../../tools/import/core/report.mjs";
+import { triage, knowledgeDigest } from "../../tools/import/core/triage/index.mjs";
+import { gatherEvidence } from "../../tools/import/core/triage/evidence.mjs";
+import "../../tools/import/core/triage/extractors.mjs";
+import { profilesFor, runtimeVersionsOf } from "../../tools/import/engines/profiles.mjs";
+import { TARGET_ENGINE } from "../../tools/import/core/triage/index.mjs";
+
+// Failure classes that are a property of (app version × engine × toolchain ×
+// runtime): learned, so an identical rebuild is never attempted again.
+const LEARNABLE = new Set(["unsupported-target", "c-dependency", "allocator", "toolchain-limit", "compile-error"]);
 import * as db from "./db.mjs";
 import { mintAttemptToken } from "./auth.mjs";
 
@@ -80,16 +89,34 @@ export async function runImportPipeline(env, { importId, generation }, step, dep
     if (res.superseded) return { status: "superseded" };
     if (res.incompatible) return stop("incompatible", res.incompatible.cls, res.incompatible.detail);
 
+    // ---- triage (ADR-0018): per-engine feasibility, no container -------------
+    const profiles = profilesFor(deps.runtimeLock);
+    const runtimeVersions = runtimeVersionsOf(deps.runtimeLock);
+    const triaged = await step.do("triage", async () => {
+      const row = await current();
+      if (!row) return { superseded: true };
+      const resolved = await getJson(env, res.key);
+      const evidence = await gatherEvidence(resolved, { fetchFn: deps.fetchFn, githubToken: env.GITHUB_TOKEN });
+      const learned = await db.learnedRulesFor(env.DB, resolved, { toolchainDigest: deps.toolchain.digest, runtimeVersions });
+      const t = triage({ resolved, evidence, profiles, learned });
+      const key = `triage/${importId}-g${generation}.json`;
+      await putJson(env, key, t);
+      await db.recordTriage(env.DB, { importId, generation, app: `${resolved.name} ${resolved.version}`, triage: t, runtimeVersions });
+      return { key };
+    });
+    if (triaged.superseded) return { status: "superseded" };
+
     // ---- plan ---------------------------------------------------------------
     const planned = await step.do("plan", async () => {
       const row = await current();
       if (!row) return { superseded: true };
       const options = JSON.parse(row.options_json);
       const resolved = await getJson(env, res.key);
+      const tri = await getJson(env, triaged.key);
       const policy = getPolicy(options.policyId);
       try {
         const p = plan(resolved, policy, {
-          nanoVersion: deps.runtimeLock.elf, bin: options.bin, goPackage: options.goPackage, targets: options.targets,
+          triage: tri, force: options.forceEngines, bin: options.bin, goPackage: options.goPackage, targets: options.targets,
           features: options.features, noDefaultFeatures: options.noDefaultFeatures, cargoPackage: options.cargoPackage,
           prebuiltVerified: (resolved.prebuilt || []).filter((x) => /^[0-9a-f]{64}$/.test(x.sha256 || "")),
         });
@@ -98,7 +125,7 @@ export async function runImportPipeline(env, { importId, generation }, step, dep
         for (const t of tests) for (const f of t.fixtures) if (!hashes[f.from]) throw Object.assign(new Error(`test ${t.id} references fixture ${f.from}, which was not uploaded`), { code: "invalid-test" });
         const targets = [...new Set([...p.attempts.map((a) => a.target), ...p.skipped.map((s) => s.target)])];
         const key = `plans/${importId}-g${generation}.json`;
-        await putJson(env, key, { ...p, tests, primary, fixtureHashes: hashes, name: resolved.name, importKey: await importKey({ requested: resolved.requested, resolved, targets, policy }) });
+        await putJson(env, key, { ...p, tests, primary, fixtureHashes: hashes, name: resolved.name, importKey: await importKey({ requested: resolved.requested, resolved, targets, policy, knowledge: await knowledgeDigest(profiles) }) });
         return { key, attempts: p.attempts.length };
       } catch (e) {
         if (DETERMINISTIC.has(e?.code)) return { incompatible: { cls: e.code, detail: e.message } };
@@ -124,8 +151,8 @@ export async function runImportPipeline(env, { importId, generation }, step, dep
     const report = {
       schema: 1, app: name, version: resolved.version, requested: resolved.requested, importKey: P.importKey,
       resolved: { source: resolved.source, license: resolved.license, repository: resolved.repository },
-      license, policy: policyTag(policy), runtime, toolchain: deps.toolchain, notes: [...(resolved.notes || [])],
-      attempts: [], skipped: P.skipped, status: "incompatible", selected: null,
+      license, policy: policyTag(policy), runtime, toolchain: deps.toolchain, notes: [...(resolved.notes || []), ...(P.triage?.notes || [])],
+      triage: P.triage?.engines || [], attempts: [], skipped: P.skipped, status: "incompatible", selected: null,
     };
     const finishReport = async (status) => {
       report.status = status;
@@ -136,9 +163,9 @@ export async function runImportPipeline(env, { importId, generation }, step, dep
     };
 
     if (P.attempts.length === 0) {
-      report.notes.push("no build was attempted: every target is blocked for this ecosystem on the pinned runtime");
+      report.notes.push("no build was attempted: the triage found no viable engine (see the triage table for what each engine lacks)");
       await step.do("report", () => finishReport("incompatible").then(() => ({ ok: true })));
-      return stop("incompatible", "no-target", P.skipped.map((s) => `${s.target}: ${s.reason}`).join("; "));
+      return stop("incompatible", "no-viable-engine", P.skipped.map((s) => `${s.target}: ${s.reason} — ${s.detail}`).join("; "));
     }
     await step.do("to-building", async () => ({ moved: await db.transition(env.DB, importId, "planning", "building") }));
 
@@ -195,9 +222,17 @@ export async function runImportPipeline(env, { importId, generation }, step, dep
       } else report.notes.push(`reference build ${r.row?.status}: ${r.row?.failure_class || ""} — ${r.row?.failure_detail || ""}. Without a reference no test has an expectation.`);
     } else report.notes.push("only a prebuilt candidate was planned; there is no source build to derive a reference from");
 
-    // ---- builds ---------------------------------------------------------------
+    // ---- build → qualify, one engine at a time ----------------------------------
+    // Attempts come in triage order (most likely, then cheapest first). Once one
+    // qualifies, building the rest would only cost containers (ADR-0016, ADR-0018).
     const built = [];
+    let movedToQualifying = false;
     for (const a of P.attempts) {
+      const winner = built.find((b) => b.entry.status === "qualified");
+      if (winner) {
+        report.attempts.push({ target: a.target, strategy: a.strategy, kind: a.kind, status: "skipped", reason: `not built: ${winner.a.target} qualified first` });
+        continue;
+      }
       const entry = { target: a.target, strategy: a.strategy, kind: a.kind, status: "failed", reason: "" };
       report.attempts.push(entry);
       const files = {
@@ -208,31 +243,57 @@ export async function runImportPipeline(env, { importId, generation }, step, dep
       const r = await runAttempt(`b${a.index}`, "builder", "build", { target: a.target, strategy: a.strategy, buildKey: entry.buildKey }, { schema: 1, kind: "build", name, bin: P.bin, limits, files });
       if (!r.result) {
         const cls = r.row?.failure_class || "unknown";
-        entry.status = cls === "unsupported-target" || cls === "c-dependency" ? "incompatible" : "failed";
+        entry.status = cls === "unsupported-target" || cls === "c-dependency" || cls === "allocator" || cls === "toolchain-limit" ? "incompatible" : "failed";
         entry.reason = `build ${r.row?.status}: ${cls} — ${r.row?.failure_detail || ""}`;
         entry.failure = { class: cls, retryable: !!r.row?.retryable };
+        // Learn from a deterministic failure (ADR-0018): this exact app version
+        // is never rebuilt for this engine with this toolchain and runtime, and
+        // a dependency the log names becomes a proposed knowledge rule.
+        if (LEARNABLE.has(cls) && !r.row?.retryable) {
+          const learned = await step.do(`learn-b${a.index}`, async () => {
+            const full = await getJson(env, `attempts/${r.id}/result.json`);
+            const culprit = full?.failure?.culprit || null;
+            const engine = TARGET_ENGINE[a.target];
+            await db.recordLearned(env.DB, {
+              ecosystem: resolved.ecosystem, package: resolved.name, version: resolved.version, engine,
+              toolchainDigest: deps.toolchain.digest, runtimeVersion: runtimeVersions[engine], failureClass: cls,
+              reason: r.row?.failure_detail || cls, culprit: culprit ? `${culprit.package}@${culprit.version}` : null, importId,
+            });
+            return { culprit };
+          });
+          if (learned.culprit) {
+            entry.culprit = learned.culprit;
+            report.proposedRules = [...(report.proposedRules || []), {
+              ecosystem: learned.culprit.ecosystem, package: learned.culprit.package, versions: [learned.culprit.version], scope: "dependency",
+              engine: TARGET_ENGINE[a.target], effect: "blocked", reason: `${cls}: ${r.row?.failure_detail || ""}`.slice(0, 300),
+              evidence: [{ app: `${name} ${resolved.version}`, import: importId }],
+            }];
+          }
+        }
         continue;
       }
       entry.artifact = { sha256: r.result.artifactSha256, size: r.result.artifactSize };
-      built.push({ a, entry, files, result: r.result });
-    }
+      const b = { a, entry, files, result: r.result };
+      built.push(b);
 
-    // ---- qualify (independent environment) -------------------------------------
-    await step.do("to-qualifying", async () => ({ moved: await db.transition(env.DB, importId, "building", "qualifying") }));
-    for (const b of built) {
-      const r = await runAttempt(`q${b.a.index}`, "qualifier", "qualify", { target: b.a.target, strategy: b.a.strategy, buildKey: b.entry.buildKey }, {
+      // Qualify in an independent environment (the qualifier container).
+      if (!movedToQualifying) {
+        await step.do("to-qualifying", async () => ({ moved: await db.transition(env.DB, importId, "building", "qualifying") }));
+        movedToQualifying = true;
+      }
+      const rq = await runAttempt(`q${b.a.index}`, "qualifier", "qualify", { target: b.a.target, strategy: b.a.strategy, buildKey: b.entry.buildKey }, {
         schema: 1, kind: "qualify", name, bin: P.bin, limits, artifactSha256: b.result.artifactSha256,
         attempt: b.a, resolved, tests: refTests, reference, referenceInfo, policyId: policy.id,
         // The toolchain identity comes from the builder's own result, cross-checked
         // against the deployed image the control plane knows.
         toolchain: b.result.toolchain?.digest === deps.toolchain.digest ? b.result.toolchain : { id: "unverified", digest: b.result.toolchain?.digest || "" },
       });
-      const q = r.result?.qualification;
-      if (!q) { b.entry.status = "failed"; b.entry.reason = `qualification ${r.row?.status}: ${r.row?.failure_class || ""} — ${r.row?.failure_detail || ""}`; b.entry.failure = { class: r.row?.failure_class || "executor", retryable: true }; continue; }
+      const q = rq.result?.qualification;
+      if (!q) { b.entry.status = "failed"; b.entry.reason = `qualification ${rq.row?.status}: ${rq.row?.failure_class || ""} — ${rq.row?.failure_detail || ""}`; b.entry.failure = { class: rq.row?.failure_class || "executor", retryable: true }; continue; }
       Object.assign(b.entry, { status: q.status, reason: q.reason, gates: q.gates, tests: q.tests, syscalls: q.syscalls, imports: q.imports, metrics: q.metrics, qualificationKey: q.lock.qualification.qualificationKey });
       b.lock = q.lock;
       await step.do(`record-q${b.a.index}`, async () => {
-        await db.recordQualification(env.DB, { attemptId: r.id, qualificationKey: q.lock.qualification.qualificationKey, artifactSha256: b.result.artifactSha256, runtimeDigest: q.runtime.digest, verdict: q.status, reportKey: `attempts/${r.id}/result.json` });
+        await db.recordQualification(env.DB, { attemptId: rq.id, qualificationKey: q.lock.qualification.qualificationKey, artifactSha256: b.result.artifactSha256, runtimeDigest: q.runtime.digest, verdict: q.status, reportKey: `attempts/${rq.id}/result.json` });
         return { ok: true };
       });
     }
@@ -240,7 +301,7 @@ export async function runImportPipeline(env, { importId, generation }, step, dep
     // ---- select + report ---------------------------------------------------------
     const qualified = built.filter((b) => b.entry.status === "qualified");
     const sel = qualified[0] || null;
-    if (sel) report.selected = { target: sel.a.target, reason: `first qualifying target in ${policyTag(policy)} order` };
+    if (sel) report.selected = { target: sel.a.target, reason: `first target to qualify in triage order (${policyTag(policy)})` };
     if (!sel && report.attempts.some((a) => a.status === "smoke-only")) report.notes.push("a candidate builds and starts, but no functional fixture test was supplied");
     await step.do("report", () => finishReport(sel ? "awaiting-review" : "incompatible").then(() => ({ ok: true })));
 
@@ -272,19 +333,28 @@ export async function runImportPipeline(env, { importId, generation }, step, dep
         const obj = await env.STAGING.get(`fixtures/${P.fixtureHashes[f]}`);
         files[`${base}/test/${f}`] = { bytes: new Uint8Array(await obj.arrayBuffer()) };
       }
-      const url = await deps.proposePr({ importId, name, version: resolved.version, files, title: `recipes: add ${name} ${resolved.version} (${sel.a.target})`, body: renderReport(report) });
-      await db.setImportFields(env.DB, importId, { pr_url: url });
-      return { url };
+      // Without a PR token (not configured yet) the qualified recipe is staged
+      // in R2 instead, and the import still waits for review: the build and
+      // qualification work is kept, not thrown away as a failure.
+      if (!deps.canProposePr || deps.canProposePr()) {
+        const url = await deps.proposePr({ importId, name, version: resolved.version, files, title: `recipes: add ${name} ${resolved.version} (${sel.a.target})`, body: renderReport(report) });
+        await db.setImportFields(env.DB, importId, { pr_url: url });
+        return { url };
+      }
+      const prefix = `staged/${importId}-g${generation}/`;
+      for (const [path, v] of Object.entries(files)) await env.STAGING.put(prefix + path, typeof v === "string" ? v : v.bytes || v.content);
+      await env.STAGING.put(`${prefix}PR.md`, renderReport(report));
+      return { url: null, staged: prefix };
     });
     if (pr.superseded) return { status: "superseded" };
     await step.do("to-awaiting-review", async () => {
       const moved = await db.transition(env.DB, importId, "qualifying", "awaiting-review");
-      if (moved) await db.audit(env.DB, { actor: "factory", importId, event: "awaiting-review", detail: pr.url });
+      if (moved) await db.audit(env.DB, { actor: "factory", importId, event: "awaiting-review", detail: pr.url || `no PR token: recipe staged at ${pr.staged}` });
       return { moved };
     });
     // The workflow ends here. A verified merge webhook moves the import on
     // (api.mjs); the release itself is the catalog's publish workflow.
-    return { status: "awaiting-review", prUrl: pr.url };
+    return { status: "awaiting-review", prUrl: pr.url, ...(pr.staged ? { staged: pr.staged } : {}) };
   } catch (e) {
     await stop("failed", e?.code || "internal", e?.message || String(e));
     throw e;
