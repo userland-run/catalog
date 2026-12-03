@@ -57,25 +57,26 @@ function makeSeededRandom(seed) {
 }
 
 // ---- VM struct offsets ----
-// From the nano release's vm-layout.mjs (generated from nano's types.rs; staged
-// next to the wasm by tools/import/node/runtime.mjs, or NANO_LAYOUT=<file>).
-// The vendored dispatcher reads every offset from it.
-async function loadLayout() {
-  const wasm = process.env.NANOVM_WASM;
-  const file = process.env.NANO_LAYOUT || (wasm ? join(dirname(resolve(wasm)), "vm-layout.mjs") : "");
-  if (!file || !existsSync(file)) {
-    throw new Error(`no vm-layout.mjs next to ${wasm || "NANOVM_WASM"} (set NANO_LAYOUT): the runner needs the nano release's layout`);
+// From the nano release's vm-layout.mjs (generated from nano's types.rs),
+// staged next to the wasm by tools/import/node/runtime.mjs, or NANO_LAYOUT=<file>.
+// The vendored dispatcher reads every offset from it. Taken per pass from the
+// pass's own wasm, so a module that imports runPass never pairs one release's
+// wasm with another's layout.
+let LAYOUT, L_VM, L_FD, L_RQ, OFF_SP, OFF_A0, OFF_BRK_START, OFF_BRK_CURRENT, OFF_STATUS, FD_TABLE_OFF, FD_ENTRY_SIZE, MAX_FDS;
+async function useLayout(wasmPath) {
+  const file = process.env.NANO_LAYOUT || join(dirname(resolve(wasmPath)), "vm-layout.mjs");
+  if (!existsSync(file)) {
+    throw new Error(`no vm-layout.mjs next to ${wasmPath} (set NANO_LAYOUT): the runner needs the nano release's layout`);
   }
-  return { ...(await import(pathToFileURL(resolve(file)).href)), source: file };
+  LAYOUT = { ...(await import(pathToFileURL(resolve(file)).href)), source: file };
+  ({ VM: L_VM, FD_ENTRY: L_FD, FS_REQUEST: L_RQ } = LAYOUT);
+  OFF_SP = L_VM.x + 2 * 8;   // x[2]
+  OFF_A0 = L_VM.x + 10 * 8;  // x[10]
+  OFF_BRK_START = L_VM.brk_start;
+  OFF_BRK_CURRENT = L_VM.brk_current;
+  OFF_STATUS = L_VM.status;
+  FD_TABLE_OFF = L_VM.fd_table; FD_ENTRY_SIZE = L_FD.size; MAX_FDS = LAYOUT.MAX_FDS;
 }
-const LAYOUT = await loadLayout();
-const { VM: L_VM, FD_ENTRY: L_FD, FS_REQUEST: L_RQ } = LAYOUT;
-const OFF_SP = L_VM.x + 2 * 8;   // x[2]
-const OFF_A0 = L_VM.x + 10 * 8;  // x[10]
-const OFF_BRK_START = L_VM.brk_start;
-const OFF_BRK_CURRENT = L_VM.brk_current;
-const OFF_STATUS = L_VM.status;
-const FD_TABLE_OFF = L_VM.fd_table, FD_ENTRY_SIZE = L_FD.size, MAX_FDS = LAYOUT.MAX_FDS;
 const FD_TYPE_STDIN = 1, FD_TYPE_FILE = 4;
 
 // Syscall numbers (RISC-V Linux) this file handles itself
@@ -98,6 +99,7 @@ const STDIN_CHUNK = 4096;
  * @returns {object} verdict
  */
 export async function runPass({ wasmPath, elf, run, recipeDir, treeDir }) {
+  await useLayout(wasmPath);
   const wasmBytes = readFileSync(wasmPath);
   const ramMb = Number(run.ramMb) > 0 ? Number(run.ramMb) : 1024;
   const RAM_SIZE = ramMb * 1024 * 1024;
