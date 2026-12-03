@@ -12,10 +12,13 @@
 //   POST /v1/imports/:id/cancel
 //   POST /v1/imports/:id/retry      only for retryable terminal states
 //   GET  /v1/apps                   imports by status (candidate visibility)
+//   POST /v1/triage                 per-engine feasibility for {source}: no import, no container
+//   GET  /v1/gaps                   engine capabilities that ruled imports out, most frequent first
 //
 // Internal (attempt-scoped token minted per attempt; executors only):
 //   GET|PUT /internal/attempts/:attemptId/objects/<key>
 //   POST    /internal/attempts/:attemptId/result
+//   POST    /internal/attempts/:attemptId/heartbeat
 //
 // GitHub:
 //   POST /internal/github/webhook   verified by X-Hub-Signature-256
@@ -27,6 +30,11 @@ import { parseRef, formatRef, RefError } from "../../tools/import/core/ref.mjs";
 import { getPolicy, policyTag } from "../../tools/import/core/policy.mjs";
 import { hashCanonical, sha256Hex, isSha256 } from "../../tools/import/core/canonical.mjs";
 import { TARGETS } from "../../tools/import/core/templates.mjs";
+import { resolve as resolveSource } from "../../tools/import/core/resolve.mjs";
+import { triage, orderEngines } from "../../tools/import/core/triage/index.mjs";
+import { gatherEvidence } from "../../tools/import/core/triage/evidence.mjs";
+import "../../tools/import/core/triage/extractors.mjs";
+import { profilesFor, ENGINES_BY_ECOSYSTEM } from "../../tools/import/engines/profiles.mjs";
 import * as db from "./db.mjs";
 import { authenticateOperator, verifyAttemptToken, attemptBearer, verifyGithubSignature } from "./auth.mjs";
 
@@ -82,6 +90,12 @@ export function normalizeSubmission(body) {
     features: str(body.features, /^[A-Za-z0-9_,/-]{1,200}$/, "features"),
     noDefaultFeatures: body.noDefaultFeatures === true ? true : undefined,
     name: str(body.name, /^[a-z0-9][a-z0-9._-]{0,63}$/, "name"),
+    // Engines to attempt even if the triage rules them out (an operator decision, recorded in the report).
+    forceEngines: body.forceEngines === undefined ? undefined : (() => {
+      const all = new Set(Object.values(ENGINES_BY_ECOSYSTEM).flat());
+      if (!Array.isArray(body.forceEngines) || body.forceEngines.some((e) => !all.has(e))) throw new RefError(`forceEngines must be a subset of ${[...all].join(", ")}`);
+      return [...new Set(body.forceEngines)].sort();
+    })(),
     tests,
     fixtures,
   };
@@ -98,7 +112,7 @@ export async function handle(request, env, ctx = {}) {
     if (seg[0] === "v1") {
       const actor = await authenticateOperator(request, env);
       if (!actor) return err(401, "unauthorized", "a valid operator token is required");
-      return await operatorApi(request, env, seg, url, actor);
+      return await operatorApi(request, env, seg, url, actor, ctx);
     }
     return err(404, "not-found", "no such route");
   } catch (e) {
@@ -109,8 +123,27 @@ export async function handle(request, env, ctx = {}) {
   }
 }
 
-async function operatorApi(request, env, seg, url, actor) {
+async function operatorApi(request, env, seg, url, actor, ctx = {}) {
   const m = request.method;
+  // POST /v1/triage {source} — which engines could run it? Resolve + static
+  // evidence + verdicts only: no import record, no quota, no container.
+  if (seg[1] === "triage" && seg.length === 2 && m === "POST") {
+    const raw = await readBody(request, 64 * 1024);
+    if (!raw) return err(413, "too-large", "triage request too large");
+    let body;
+    try { body = JSON.parse(new TextDecoder().decode(raw)); } catch { return err(400, "invalid-request", "body is not JSON"); }
+    if (!ctx.runtimeLock) return err(500, "internal", "runtime lock not configured");
+    const ref = parseRef(body?.source);
+    let resolved;
+    try { resolved = await resolveSource(ref, { githubToken: env.GITHUB_TOKEN, fetchFn: ctx.fetchFn }); }
+    catch (e) { if (e?.code && e.code !== "upstream-error") return err(422, e.code, e.message); throw e; }
+    const evidence = await gatherEvidence(resolved, { githubToken: env.GITHUB_TOKEN, fetchFn: ctx.fetchFn });
+    const learned = await db.learnedRulesFor(env.DB, resolved);
+    const t = triage({ resolved, evidence, profiles: profilesFor(ctx.runtimeLock), learned });
+    const { viable } = orderEngines(t);
+    await db.audit(env.DB, { actor, event: "triage", detail: `${formatRef(ref)}: ${t.engines.map((e) => `${e.engine}=${e.verdict}`).join(" ")}` });
+    return json(200, { source: formatRef(ref), app: resolved.name, version: resolved.version, ecosystem: resolved.ecosystem, engines: t.engines, order: viable.map((e) => e.engine), notes: t.notes, evidence: { packages: evidence.packages.length, complete: evidence.complete } });
+  }
   // POST /v1/imports
   if (seg[1] === "imports" && seg.length === 2 && m === "POST") {
     const raw = await readBody(request, MAX_BODY);
@@ -145,6 +178,11 @@ async function operatorApi(request, env, seg, url, actor) {
       await startWorkflow(env, row);
     }
     return json(202, { ...publicView(row), reused: !created, statusUrl: `/v1/imports/${row.id}` });
+  }
+
+  // GET /v1/gaps — what nano lacks, ranked by how many imports it ruled out (ADR-0012).
+  if (seg[1] === "gaps" && seg.length === 2 && m === "GET") {
+    return json(200, { gaps: await db.listGaps(env.DB, url.searchParams.get("limit")) });
   }
 
   if (seg[1] === "apps" && seg.length === 2 && m === "GET") {
@@ -234,6 +272,13 @@ async function internalAttempt(request, env, seg, url) {
       catch { /* the workflow also reconciles from D1 on its wait timeout */ }
     }
     return json(200, { outcome });
+  }
+
+  if (seg[3] === "heartbeat" && request.method === "POST") {
+    // The executor reports every 30 s while it works; a running attempt whose
+    // heartbeat stops is failed within minutes instead of at lease expiry.
+    const alive = await db.heartbeat(env.DB, attemptId, claim.fencing);
+    return alive ? json(200, { ok: true }) : err(409, "stale", "attempt is not running");
   }
 
   if (seg[3] === "objects") {

@@ -39,6 +39,12 @@ const ref = argv[0] && !argv[0].startsWith("--") ? argv[0] : "cargo:jsonxf";
 const outDir = resolve(opt("--out", join(HERE, "..", ".e2e-out")));
 const BUILDER = process.env.FACTORY_BUILDER_IMAGE || "userland-factory-builder:dev";
 const QUALIFIER = process.env.FACTORY_QUALIFIER_IMAGE || "userland-factory-qualifier:dev";
+// FACTORY_E2E_LIMITS=cloudflare gives each container the CPU and memory of its
+// Cloudflare instance size (src/container.mjs), to reproduce resource failures.
+const LIMITS = process.env.FACTORY_E2E_LIMITS === "cloudflare"
+  ? { builder: ["--cpus", "1", "--memory", "4g", "--memory-swap", "4g"],
+      qualifier: ["--cpus", process.env.FACTORY_E2E_QUALIFIER_CPUS || "0.5", "--memory", process.env.FACTORY_E2E_QUALIFIER_MEM || "4g", "--memory-swap", process.env.FACTORY_E2E_QUALIFIER_MEM || "4g"] }
+  : { builder: [], qualifier: [] };
 const log = (m) => console.error(`[e2e] ${m}`);
 
 // ---- submission body --------------------------------------------------------
@@ -87,9 +93,20 @@ const runtimeLock = JSON.parse(readFileSync(join(ROOT, "tools", "nano-runtime.lo
 async function startAttempt(role, request, callback) {
   const name = `factory-e2e-${request.attemptId}`.toLowerCase();
   const image = role === "qualifier" ? QUALIFIER : BUILDER;
-  await exec("docker", ["run", "-d", "--init", "--name", name, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--add-host", "host.docker.internal:host-gateway", "-p", "127.0.0.1::8080", image, "serve"]);
+  // FACTORY_E2E_MEASURE=1 keeps containers alive after their attempt so their
+  // peak memory (cgroup memory.peak) can be read at the end.
+  const exitFlag = process.env.FACTORY_E2E_MEASURE === "1" ? [] : ["-e", "EXECUTOR_EXIT_AFTER_ATTEMPT=1"];
+  await exec("docker", ["run", "-d", "--init", "--name", name, ...LIMITS[role], ...exitFlag,"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--add-host", "host.docker.internal:host-gateway", "-p", "127.0.0.1::8080", image, "serve"]);
   containers.push(name);
-  const mapped = (await exec("docker", ["port", name, "8080/tcp"])).stdout.trim().split("\n")[0].split(":").pop();
+  // Same exit watch as the Durable Object (src/container.mjs): a container that
+  // dies while its attempt is open fails the attempt with its exit code.
+  exec("docker", ["wait", name]).then(async ({ stdout }) => {
+    const code = Number(stdout.trim());
+    const oom = (await exec("docker", ["inspect", "--format", "{{.State.OOMKilled}}", name]).catch(() => ({ stdout: "?" }))).stdout.trim();
+    log(`${role} container for ${request.attemptId} exited with ${code}${oom === "true" ? " (OOM-killed)" : ""}`);
+    if (await db.recordContainerExit(env.DB, request.attemptId, request.fencing, code)) wake();
+  }).catch(() => { /* removed during cleanup */ });
+  const mapped =(await exec("docker", ["port", name, "8080/tcp"])).stdout.trim().split("\n")[0].split(":").pop();
   const base = `http://127.0.0.1:${mapped}`;
   for (let i = 0; i < 60; i++) { try { if ((await fetch(`${base}/healthz`)).ok) break; } catch { /* starting */ } await new Promise((r) => setTimeout(r, 500)); }
   const res = await fetch(`${base}/run`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request, callback }) });
@@ -126,6 +143,12 @@ catch (e) { out = { status: "error", error: String(e.message || e) }; }
 
 const row = await db.getImport(env.DB, id);
 const attempts = await db.listAttempts(env.DB, id);
+if (process.env.FACTORY_E2E_MEASURE === "1") {
+  for (const c of containers) {
+    const peak = await exec("docker", ["exec", c, "cat", "/sys/fs/cgroup/memory.peak"]).then((r) => `${Math.round(Number(r.stdout) / 1048576)} MiB`, () => "n/a (container gone)");
+    console.log(`peak memory ${c}: ${peak}`);
+  }
+}
 console.log(`\nimport ${id}: ${row.status}  (${Math.round((Date.now() - started) / 1000)}s)`);
 for (const a of attempts) console.log(`  ${a.kind.padEnd(9)} ${(a.target || "").padEnd(22)} ${a.status}${a.failure_class ? ` (${a.failure_class}: ${a.failure_detail})` : ""}`);
 const md = env.STAGING.objects.get(`reports/${id}.md`);

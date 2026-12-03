@@ -151,17 +151,101 @@ export async function recordAttemptResult(db, result) {
  * evicted container): they become a classified, retryable failure — never a
  * silent success. Returns the ids that were closed.
  */
+// ---------------------------------------------------------------------------
+// Feasibility triage (ADR-0018)
+// ---------------------------------------------------------------------------
+
+/** Store an import generation's per-engine verdicts and count the engine gaps it hit. */
+export async function recordTriage(db, { importId, generation, app, triage, runtimeVersions }) {
+  const t = now();
+  for (const e of triage.engines) {
+    await db.prepare(
+      `INSERT INTO verdicts (import_id, generation, engine, verdict, reasons_json, created_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (import_id, generation, engine) DO NOTHING`,
+    ).bind(importId, generation, e.engine, e.verdict, JSON.stringify(e.reasons).slice(0, 4000), t).run();
+    if (!["impossible", "blocked"].includes(e.verdict)) continue;
+    for (const u of e.unblockedBy || []) {
+      if (u.kind !== "nano" || !u.capability) continue;
+      await db.prepare(
+        `INSERT INTO engine_gaps (capability, engine, runtime_version, count, last_import_id, last_app, last_seen) VALUES (?, ?, ?, 1, ?, ?, ?)
+         ON CONFLICT (capability, engine, runtime_version) DO UPDATE SET count = count + 1, last_import_id = excluded.last_import_id, last_app = excluded.last_app, last_seen = excluded.last_seen`,
+      ).bind(u.capability, e.engine, runtimeVersions[e.engine] || "?", importId, app, t).run();
+    }
+  }
+}
+
+/** Engine gaps, most frequent first: what nano would need, ranked by demand. */
+export async function listGaps(db, limit = 50) {
+  return (await db.prepare("SELECT * FROM engine_gaps ORDER BY count DESC, last_seen DESC LIMIT ?").bind(Math.min(Number(limit) || 50, 200)).all()).results;
+}
+
+/** Record that this exact app version failed deterministically on an engine. */
+export async function recordLearned(db, r) {
+  await db.prepare(
+    `INSERT INTO knowledge_learned (ecosystem, package, version, engine, toolchain_digest, runtime_version, failure_class, reason, culprit, import_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (ecosystem, package, version, engine, toolchain_digest, runtime_version) DO NOTHING`,
+  ).bind(r.ecosystem, r.package, String(r.version), r.engine, r.toolchainDigest, r.runtimeVersion, r.failureClass, String(r.reason).slice(0, 500), r.culprit ?? null, r.importId, now()).run();
+}
+
+/**
+ * Learned rules that apply to this app version under the current toolchain and
+ * runtime (both optional: the dry-run triage passes neither and gets all).
+ */
+export async function learnedRulesFor(db, resolved, { toolchainDigest = null, runtimeVersions = null } = {}) {
+  const rows = (await db.prepare("SELECT * FROM knowledge_learned WHERE ecosystem = ? AND package = ? AND version = ?").bind(resolved.ecosystem, resolved.name, String(resolved.version)).all()).results;
+  return rows
+    .filter((r) => (!toolchainDigest || r.toolchain_digest === toolchainDigest) && (!runtimeVersions || r.runtime_version === runtimeVersions[r.engine]))
+    .map((r) => ({ engine: r.engine, package: r.package, version: r.version, reason: `failed before (${r.failure_class}): ${r.reason}`, evidence: `import ${r.import_id}`, unblockedBy: r.culprit ? { kind: "dependency", detail: `a version of ${r.culprit} that supports this engine` } : null }));
+}
+
+/** Seconds a running attempt may go without a heartbeat before it is presumed lost. */
+export const HEARTBEAT_GRACE_SECONDS = 150;
+
 export async function expireLeases(db, importId, at = now()) {
-  const open = (await db.prepare("SELECT id FROM attempts WHERE import_id = ? AND status IN ('scheduled','running') AND lease_expires_at < ?").bind(importId, at).all()).results;
+  // Lost when the lease ran out, or when a running attempt's last sign of life
+  // (heartbeat, else the moment it was marked running) is older than the grace.
+  const silentSince = new Date(Date.parse(at) - HEARTBEAT_GRACE_SECONDS * 1000).toISOString();
+  const open = (await db.prepare(
+    `SELECT id, CASE WHEN lease_expires_at < ? THEN 'lease' ELSE 'heartbeat' END AS why FROM attempts
+     WHERE import_id = ? AND status IN ('scheduled','running')
+       AND (lease_expires_at < ? OR (status = 'running' AND COALESCE(heartbeat_at, updated_at) < ?))`,
+  ).bind(at, importId, at, silentSince).all()).results;
   const closed = [];
-  for (const { id } of open) {
+  for (const { id, why } of open) {
+    const detail = why === "lease"
+      ? "lease expired without a result (container evicted or callback lost)"
+      : `no heartbeat for ${HEARTBEAT_GRACE_SECONDS} s (executor hung or container gone)`;
     const r = await db.prepare(
-      `UPDATE attempts SET status = 'failed', updated_at = ?, failure_class = 'executor', failure_detail = 'lease expired without a result (container evicted or callback lost)', retryable = 1
+      `UPDATE attempts SET status = 'failed', updated_at = ?, failure_class = 'executor', failure_detail = ?, retryable = 1
        WHERE id = ? AND status IN ('scheduled','running')`,
-    ).bind(now(), id).run();
+    ).bind(now(), detail, id).run();
     if (changes(r) === 1) closed.push(id);
   }
   return closed;
+}
+
+/** Record a heartbeat for the attempt's current fencing token. False if it is no longer running. */
+export async function heartbeat(db, id, fencing) {
+  const r = await db.prepare("UPDATE attempts SET heartbeat_at = ? WHERE id = ? AND fencing = ? AND status = 'running'").bind(now(), id, fencing).run();
+  return changes(r) === 1;
+}
+
+/**
+ * The container behind an attempt exited. If the attempt is still open, it is
+ * failed now with the exit code, instead of waiting for heartbeat or lease.
+ * A clean exit after the result was recorded changes nothing.
+ */
+export async function recordContainerExit(db, id, fencing, exitCode) {
+  const code = Number.isInteger(exitCode) ? exitCode : null;
+  const detail = code === null ? "container stopped without delivering a result"
+    : code === 137 ? "container killed (exit 137: out of memory or SIGKILL) before delivering a result"
+    : `container exited with code ${code} before delivering a result`;
+  const r = await db.prepare(
+    `UPDATE attempts SET status = 'failed', updated_at = ?, failure_class = 'executor', failure_detail = ?, retryable = 1
+     WHERE id = ? AND fencing = ? AND status IN ('scheduled','running')`,
+  ).bind(now(), detail, id, fencing).run();
+  return changes(r) === 1;
 }
 
 export async function countRunningBuilds(db) {

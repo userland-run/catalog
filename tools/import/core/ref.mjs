@@ -7,6 +7,7 @@
 //   github:<owner>/<repo>[@<tag>]
 //   cargo:<crate>[@<version>]
 //   go:<module-or-package-path>@<version>
+//   npm:<package>[@<version>]          (scoped: npm:@scope/name@1.2.3)
 //
 // A reference never contains a URL. The factory only ever talks to the fixed
 // set of registry hosts below, so there is no user-controlled destination to
@@ -23,6 +24,7 @@ const CRATE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const GO_PATH = /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:\/[A-Za-z0-9._~-]+)*$/;
 const GO_VERSION = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+incompatible)?$/;
+const NPM_NAME = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]{0,213}$/;
 
 const bad = (ref, why) => { throw new RefError(`invalid source reference ${JSON.stringify(ref)}: ${why}`); };
 
@@ -39,6 +41,15 @@ export function parseRef(input) {
   if (colon < 0) bad(input, "missing scheme (github:, cargo: or go:)");
   const scheme = input.slice(0, colon);
   const rest = input.slice(colon + 1);
+  if (scheme === "npm") {
+    // A scoped name starts with '@': the version separator is the last '@' after position 0.
+    const at = rest.lastIndexOf("@");
+    const name = at > 0 ? rest.slice(0, at) : rest;
+    const version = at > 0 ? rest.slice(at + 1) : undefined;
+    if (!NPM_NAME.test(name)) bad(input, "bad npm package name");
+    if (version !== undefined && !SEMVER.test(version)) bad(input, "npm version must be an exact semver (no ranges or tags)");
+    return { type: "npm", name, ...(version ? { version } : {}) };
+  }
   const at = rest.lastIndexOf("@");
   const body = at >= 0 ? rest.slice(0, at) : rest;
   const ver = at >= 0 ? rest.slice(at + 1) : undefined;
@@ -68,7 +79,7 @@ export function parseRef(input) {
       return { type: "go", path: body, version: ver };
     }
     default:
-      bad(input, `unsupported scheme "${scheme}" (supported: github, cargo, go)`);
+      bad(input, `unsupported scheme "${scheme}" (supported: github, cargo, go, npm)`);
   }
 }
 
@@ -78,6 +89,7 @@ export function formatRef(r) {
     case "github": return `github:${r.owner.toLowerCase()}/${r.repo.toLowerCase()}${r.ref ? `@${r.ref}` : ""}`;
     case "cargo": return `cargo:${r.name}${r.version ? `@${r.version}` : ""}`;
     case "go": return `go:${r.path}@${r.version}`;
+    case "npm": return `npm:${r.name}${r.version ? `@${r.version}` : ""}`;
     default: throw new RefError(`unknown ref type ${r.type}`);
   }
 }
@@ -95,6 +107,7 @@ export const API_HOSTS = new Set([
   "static.crates.io",
   "proxy.golang.org",
   "sum.golang.org",
+  "registry.npmjs.org",       // packuments and tarballs (registry.npmjs.org/<name>/-/<file>.tgz)
 ]);
 
 /** Hosts a redirect from an API host may land on (release assets, tarballs). */

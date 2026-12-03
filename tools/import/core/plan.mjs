@@ -8,6 +8,7 @@
 // the same inputs always give the same plan. Portable: no node: imports.
 
 import { TARGETS } from "./templates.mjs";
+import { triage as runTriage, baselineEvidence, orderEngines, TARGET_ENGINE } from "./triage/index.mjs";
 
 export class PlanError extends Error {
   constructor(code, message) { super(message); this.name = "PlanError"; this.code = code; }
@@ -19,7 +20,10 @@ const BIN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
  * @param {object} resolved   output of resolve()
  * @param {object} policy     a policy from policy.mjs
  * @param {object} opts
- *   nanoVersion   pinned runtime version used for ELF conformance
+ *   triage        result of triage() — which engines are viable, in what order.
+ *                 Without it a baseline triage is run from `profiles`.
+ *   profiles      engine profiles for the pinned runtime (profilesFor())
+ *   force         engines to attempt even if triage says impossible/blocked
  *   bin           binary to build (operator override; else inferred)
  *   goPackage     Go main package (operator override; else from the reference)
  *   targets       restrict to these targets (operator override)
@@ -40,11 +44,23 @@ export function plan(resolved, policy, opts = {}) {
   if (opts.bin && resolved.bins && resolved.bins.length && !resolved.bins.includes(opts.bin))
     throw new PlanError("unknown-binary", `${resolved.name} has no binary ${opts.bin} (has: ${resolved.bins.join(", ")})`);
 
-  const wanted = opts.targets && opts.targets.length ? opts.targets : order;
-  for (const t of wanted) if (!TARGETS[t]) throw new PlanError("unknown-target", `unknown target ${t}`);
+  if (opts.targets) for (const t of opts.targets) if (!TARGETS[t]) throw new PlanError("unknown-target", `unknown target ${t}`);
 
+  // Triage decides which engines are worth a container and in what order:
+  // impossible/blocked ones are skipped with their reasons (unless forced), the
+  // rest are tried cheapest-and-most-likely first, one at a time.
+  const tri = opts.triage || runTriage({ resolved, evidence: baselineEvidence(resolved), profiles: opts.profiles || {} });
+  const { viable, skipped: excluded } = orderEngines(tri);
+  const force = new Set(opts.force || []);
+  const allowed = new Set(opts.targets && opts.targets.length ? opts.targets : order);
   const attempts = [];
   const skipped = [];
+  for (const e of excluded) {
+    if (!e.target || !allowed.has(e.target)) continue;
+    if (force.has(e.engine)) { viable.push(e); continue; }
+    skipped.push({ target: e.target, strategy: eco, reason: e.verdict, detail: e.reasons.map((r) => r.detail).join("; "), unblockedBy: e.unblockedBy });
+  }
+  const wanted = viable.filter((e) => e.target && allowed.has(e.target)).map((e) => e.target);
   const common = {
     bin,
     source: resolved.source,
@@ -63,21 +79,17 @@ export function plan(resolved, policy, opts = {}) {
   const pre = (opts.prebuiltVerified || []).find((p) => /^[0-9a-f]{64}$/.test(p.sha256 || ""));
 
   for (const target of wanted) {
-    const blocker = policy.knownBlockers.find((b) => b.ecosystem === eco && b.target === target && b.nano.includes(opts.nanoVersion));
-    if (blocker && !opts.ignoreKnownBlockers) {
-      skipped.push({ target, strategy: eco, reason: blocker.code, detail: blocker.detail });
-      continue;
-    }
+    const verdict = tri.engines.find((e) => e.engine === TARGET_ENGINE[target])?.verdict || "plausible";
     if (target === riscv && pre) {
-      attempts.push({ strategy: "prebuilt", ecosystem: eco, target, kind: TARGETS[target].kind, abi: TARGETS[target].abi, bin, source: { kind: "prebuilt", url: pre.url, sha256: pre.sha256, name: pre.name }, prebuilt: pre });
+      attempts.push({ strategy: "prebuilt", ecosystem: eco, target, kind: TARGETS[target].kind, abi: TARGETS[target].abi, verdict, bin, source: { kind: "prebuilt", url: pre.url, sha256: pre.sha256, name: pre.name }, prebuilt: pre });
     }
-    attempts.push({ strategy: eco, ecosystem: eco, target, kind: TARGETS[target].kind, abi: TARGETS[target].abi, ...common });
+    attempts.push({ strategy: eco, ecosystem: eco, target, kind: TARGETS[target].kind, abi: TARGETS[target].abi, verdict, ...common });
   }
 
   const bounded = attempts.slice(0, policy.maxAttempts);
   for (const a of attempts.slice(policy.maxAttempts)) skipped.push({ target: a.target, strategy: a.strategy, reason: "attempt-budget", detail: `policy allows at most ${policy.maxAttempts} attempts per import` });
   bounded.forEach((a, i) => { a.index = i; });
-  return { bin, attempts: bounded, skipped };
+  return { bin, attempts: bounded, skipped, triage: tri };
 }
 
 // ---------------------------------------------------------------------------

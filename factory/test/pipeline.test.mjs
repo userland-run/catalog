@@ -22,6 +22,9 @@ const CRATES = {
   "https://crates.io/api/v1/crates/demo/1.2.3": { version: { crate: "demo", num: "1.2.3", checksum: "c".repeat(64), license: "MIT", bin_names: ["demo"], yanked: false } },
   "https://crates.io/api/v1/crates/libonly": { crate: { max_stable_version: "1.0.0" } },
   "https://crates.io/api/v1/crates/libonly/1.0.0": { version: { crate: "libonly", num: "1.0.0", checksum: "d".repeat(64), license: "MIT", bin_names: [] } },
+  // sd 1.0.0: the knowledge base records it failing on both engines.
+  "https://crates.io/api/v1/crates/sd": { crate: { max_stable_version: "1.0.0" } },
+  "https://crates.io/api/v1/crates/sd/1.0.0": { version: { crate: "sd", num: "1.0.0", checksum: "5".repeat(64), license: "MIT", bin_names: ["sd"] } },
 };
 const fetchFn = async (url) => (CRATES[url] ? new Response(JSON.stringify(CRATES[url]), { status: 200 }) : new Response("{}", { status: 404 }));
 
@@ -45,6 +48,9 @@ function executors(env, { started, behave = {} }) {
     const path = new URL(callback.url).pathname;
     const post = (result) => handle(req("POST", `${path}/result`, { token: callback.token, body: { schema: 1, attemptId: request.attemptId, fencing: request.fencing, kind: request.kind, ...result } }), env);
     if (mode === "fail") return void (await post({ status: "failed", failure: { class: "compile-error", retryable: false, detail: "error[E0308]: mismatched types" } }));
+    // Only the wasm build fails, in a dependency the log names (attribution).
+    if (mode === "fail-wasm" && /wasm32-wasip1/.test(request.files?.["recipe.toml"] || ""))
+      return void (await post({ status: "failed", failure: { class: "unsupported-target", retryable: false, detail: "undefined: unix.IoctlGetTermios", culprit: { ecosystem: "rust", package: "termios", version: "0.3.3" } } }));
     if (request.kind === "reference") return void (await post({ status: "built", reference: request.tests.map((t) => ({ id: t.id, ...OUT })), referenceBinarySha256: "e".repeat(64), toolchain }));
     if (request.kind === "build") {
       const key = `candidates/${sha256(ARTIFACT)}`;
@@ -83,10 +89,71 @@ function deps(env, extra = {}) {
     startAttempt: executors(env, { started, behave: extra.behave }),
     proposePr: async (pr) => { prs.push(pr); return `https://github.com/userland-run/catalog/pull/${prs.length}`; },
     ...(extra.leaseSeconds !== undefined ? { leaseSeconds: extra.leaseSeconds } : {}),
+    ...(extra.noPrToken ? { canProposePr: () => false } : {}),
   };
 }
 
-test("happy path: reference, two builds, independent qualification, report, one PR, awaiting review", async () => {
+// ---- feasibility triage (ADR-0018) ------------------------------------------------
+
+test("triage rules out every engine: incompatible with zero containers, and the gap is counted", async () => {
+  const env = makeEnv();
+  const id = await submit(env, { source: "cargo:sd@1.0.0", tests: [{ id: "run", argv: ["sd", "a", "b"] }] });
+  const d = deps(env);
+  const out = await runImportPipeline(env, { importId: id, generation: 1 }, step(), d);
+  assert.equal(out.status, "incompatible");
+  assert.equal(d.started.length, 0, "no container may start");
+  const row = await db.getImport(env.DB, id);
+  assert.equal(row.failure_class, "no-viable-engine");
+  const report = JSON.parse(new TextDecoder().decode(env.STAGING.objects.get(`reports/${id}.json`)));
+  assert.deepEqual(report.triage.map((e) => `${e.engine}:${e.verdict}`), ["wasm:blocked", "riscv:blocked"]);
+  const verdicts = (await env.DB.prepare("SELECT engine, verdict FROM verdicts WHERE import_id = ? ORDER BY engine").bind(id).all()).results;
+  assert.deepEqual(verdicts.map((v) => `${v.engine}:${v.verdict}`), ["riscv:blocked", "wasm:blocked"]);
+  const gaps = await (await handle(req("GET", "/v1/gaps", { token: env._operatorToken }), env)).json();
+  assert.ok(gaps.gaps.some((g) => g.engine === "riscv" && g.capability === "syscall" && g.count === 1 && g.last_app === "sd 1.0.0"));
+});
+
+test("a deterministic failure is learned: an identical rebuild skips that engine, and the culprit becomes a proposed rule", async () => {
+  const env = makeEnv();
+  const id1 = await submit(env, { source: "cargo:demo", ...TESTS });
+  const d1 = deps(env, { behave: { build: "fail-wasm" } });
+  const out1 = await runImportPipeline(env, { importId: id1, generation: 1 }, step(), d1);
+  assert.equal(out1.status, "awaiting-review"); // wasm failed, RISC-V qualified
+  const r1 = JSON.parse(new TextDecoder().decode(env.STAGING.objects.get(`reports/${id1}.json`)));
+  assert.deepEqual(r1.proposedRules.map((r) => `${r.package}@${r.versions[0]}:${r.engine}`), ["termios@0.3.3:wasm"]);
+  // Same app version, different request (another test): wasm is not rebuilt.
+  const id2 = await submit(env, { source: "cargo:demo", tests: [{ id: "other", argv: ["demo", "--help"] }] });
+  const d2 = deps(env);
+  await runImportPipeline(env, { importId: id2, generation: 1 }, step(), d2);
+  assert.deepEqual(d2.started.map((s) => s.kind), ["reference", "build", "qualify"]);
+  const r2 = JSON.parse(new TextDecoder().decode(env.STAGING.objects.get(`reports/${id2}.json`)));
+  assert.equal(r2.triage.find((e) => e.engine === "wasm").verdict, "blocked");
+  assert.match(r2.triage.find((e) => e.engine === "wasm").reasons[0].detail, /failed before \(unsupported-target\)/);
+  assert.deepEqual(r2.attempts.map((a) => a.target), ["riscv64gc-linux-musl"]);
+});
+
+test("without a PR token the qualified recipe is staged and the import still awaits review", async () => {
+  const env = makeEnv();
+  const id = await submit(env, { source: "cargo:demo", ...TESTS });
+  const d = deps(env, { noPrToken: true });
+  const out = await runImportPipeline(env, { importId: id, generation: 1 }, step(), d);
+  assert.equal(out.status, "awaiting-review");
+  assert.equal(d.prs.length, 0);
+  assert.ok(env.STAGING.objects.has(`${out.staged}recipes/demo/recipe.toml`) && env.STAGING.objects.has(`${out.staged}PR.md`));
+  assert.equal((await db.getImport(env.DB, id)).status, "awaiting-review");
+});
+
+test("POST /v1/triage answers per engine without creating an import or starting anything", async () => {
+  const env = makeEnv();
+  const res = await handle(req("POST", "/v1/triage", { token: env._operatorToken, body: { source: "cargo:sd@1.0.0" } }), env, { runtimeLock, fetchFn });
+  assert.equal(res.status, 200);
+  const t = await res.json();
+  assert.deepEqual(t.engines.map((e) => `${e.engine}:${e.verdict}`), ["wasm:blocked", "riscv:blocked"]);
+  assert.deepEqual(t.order, []);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM imports").first()).n, 0);
+  assert.equal((await handle(req("POST", "/v1/triage", { body: { source: "cargo:sd@1.0.0" } }), env, { runtimeLock, fetchFn })).status, 401);
+});
+
+test("happy path: triage, reference, first engine built and independently qualified, the second never built, one PR", async () => {
   const env = makeEnv();
   const id = await submit(env, { source: "cargo:demo", ...TESTS });
   const d = deps(env);
@@ -97,8 +164,9 @@ test("happy path: reference, two builds, independent qualification, report, one 
   assert.equal(row.name, "demo");
   assert.equal(row.version, "1.2.3");
   assert.equal(row.pr_url, "https://github.com/userland-run/catalog/pull/1");
-  // reference + 2 builds on the builder, 2 qualifications on the qualifier — never mixed
-  assert.deepEqual(d.started.map((s) => `${s.role}:${s.kind}`), ["builder:reference", "builder:build", "builder:build", "qualifier:qualify", "qualifier:qualify"]);
+  // reference + the first engine's build on the builder, its qualification on the
+  // qualifier — never mixed. wasm qualified, so the RISC-V build never starts.
+  assert.deepEqual(d.started.map((s) => `${s.role}:${s.kind}`), ["builder:reference", "builder:build", "qualifier:qualify"]);
   // the PR carries the recipe in the current catalog layout, golden filled in from the reference
   const files = d.prs[0].files;
   assert.deepEqual(Object.keys(files).sort(), ["recipes/demo/build.lock.json", "recipes/demo/build.sh", "recipes/demo/recipe.toml", "recipes/demo/test/factory-tests.json", "recipes/demo/test/fixtures/a.txt", "recipes/demo/test/run.json"]);
@@ -112,8 +180,10 @@ test("happy path: reference, two builds, independent qualification, report, one 
   // report + qualification evidence are durable
   const report = JSON.parse(new TextDecoder().decode(env.STAGING.objects.get(`reports/${id}.json`)));
   assert.equal(report.status, "awaiting-review");
-  assert.equal(report.attempts.filter((a) => a.status === "qualified").length, 2);
-  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM qualifications").first()).n, 2);
+  assert.equal(report.attempts.filter((a) => a.status === "qualified").length, 1);
+  assert.deepEqual(report.attempts.map((a) => `${a.target}:${a.status}`), ["wasm32-wasip1:qualified", "riscv64gc-linux-musl:skipped"]);
+  assert.equal(report.triage.find((e) => e.engine === "wasm").verdict, "plausible");
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM qualifications").first()).n, 1);
   assert.ok((await env.DB.prepare("SELECT event FROM audit_events WHERE import_id = ? AND event = 'awaiting-review'").bind(id).first()));
 });
 
@@ -127,7 +197,7 @@ test("replaying the whole workflow starts no second attempt and opens no second 
   assert.equal(d.started.length, before);
   assert.equal(d.prs.length, 1);
   assert.equal(again.prUrl, "https://github.com/userland-run/catalog/pull/1");
-  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM attempts WHERE import_id = ?").bind(id).first()).n, 5);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM attempts WHERE import_id = ?").bind(id).first()).n, 3);
 });
 
 test("a lost callback / evicted container ends as a retryable failure, never as success", async () => {

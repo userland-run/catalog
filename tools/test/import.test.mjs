@@ -18,8 +18,185 @@ import { gate } from "../gate.mjs";
 import { validateElf, validateWasm } from "../import/node/validate.mjs";
 import { referenceProblem } from "../import/node/qualify.mjs";
 import { validateRequest } from "../import/node/executor.mjs";
+import { profilesFor } from "../import/engines/profiles.mjs";
+import { checkProfiles } from "../import/engines/check.mjs";
+import { triage, orderEngines, baselineEvidence, knowledgeDigest } from "../import/core/triage/index.mjs";
+import { RULES } from "../import/knowledge/rules.mjs";
+import * as GC from "../import/core/triage/goconstraint.mjs";
+import { parseGoMod, goEvidence } from "../import/core/triage/go.mjs";
+import { evalCfg, RUST_TARGETS, parseCargoLock, directDependencies, packageEngines, ungatedUnixUses } from "../import/core/triage/rust.mjs";
+import { zipRead, tarEntries, gunzip } from "../import/core/triage/archive.mjs";
+
+// A stored (uncompressed) zip, enough for archive + Go-module tests.
+function makeZip(files) {
+  const enc = new TextEncoder(); const parts = []; const central = []; let off = 0;
+  const u16 = (v) => [v & 255, (v >> 8) & 255], u32 = (v) => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255];
+  for (const [name, content] of Object.entries(files)) {
+    const n = enc.encode(name), d = enc.encode(content);
+    const local = [...u32(0x04034b50), ...u16(20), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(d.length), ...u32(d.length), ...u16(n.length), ...u16(0)];
+    parts.push(Uint8Array.from(local), n, d);
+    central.push(Uint8Array.from([...u32(0x02014b50), ...u16(20), ...u16(20), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(d.length), ...u32(d.length), ...u16(n.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(off)]), n);
+    off += local.length + n.length + d.length;
+  }
+  const cdSize = central.reduce((s, c) => s + c.length, 0);
+  const end = Uint8Array.from([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(Object.keys(files).length), ...u16(Object.keys(files).length), ...u32(cdSize), ...u32(off), ...u16(0)]);
+  const all = [...parts, ...central, end]; const out = new Uint8Array(all.reduce((s, c) => s + c.length, 0)); let p = 0;
+  for (const c of all) { out.set(c, p); p += c.length; }
+  return out;
+}
 
 export default async function run(ok) {
+  // --- static evidence: Go build constraints (ADR-0018) ---
+  {
+    const wasm = GC.GO_TARGETS.wasm, riscv = GC.GO_TARGETS.riscv;
+    ok(GC.fileNameOk("tty_linux.go", riscv) && !GC.fileNameOk("tty_linux.go", wasm) && GC.fileNameOk("tty_wasip1.go", wasm), "go: file-name OS suffix");
+    ok(GC.fileNameOk("linux.go", wasm), "go: a bare 'linux.go' carries no constraint (go/build rule)");
+    ok(!GC.fileNameOk("x_linux_amd64.go", riscv) && GC.fileNameOk("x_linux_riscv64.go", riscv), "go: OS_ARCH suffix");
+    const tagsW = GC.goTags(wasm), tagsR = GC.goTags(riscv);
+    ok(!GC.evalGoBuild("unix", tagsW) && GC.evalGoBuild("unix", tagsR), "go: the unix tag excludes wasip1");
+    ok(GC.evalGoBuild("!windows && !plan9", tagsW) && !GC.evalGoBuild("linux || darwin", tagsW) && GC.evalGoBuild("go1.21 && (wasip1 || js)", tagsW), "go: //go:build expressions");
+    ok(!GC.fileIncluded("a.go", "//go:build ignore\n\npackage main\n", wasm) && !GC.fileIncluded("a.go", "package x\n\nimport \"C\"\n", riscv), "go: ignore-tagged and cgo files are never compiled here");
+    ok(!GC.fileIncluded("a.go", "// +build linux darwin\n\npackage x\n", wasm) && GC.fileIncluded("a.go", "// +build linux darwin\n\npackage x\n", riscv), "go: legacy +build lines");
+    ok(GC.includedOnSomePlatform("t_windows.go", "package x") && !GC.includedOnSomePlatform("gen.go", "//go:build ignore\n\npackage main"), "go: platform variant vs always-excluded file");
+    const src = "package x\n\nimport (\n\tisatty \"github.com/mattn/go-isatty\"\n\t\"os\"\n)\n\nconst (\n\tA = 1\n\tB, C = 2, 3\n)\n\ntype T struct{}\n\nvar v = 1\n\nfunc F() {}\nfunc (t T) M() {}\nfunc init() {}\n";
+    ok([...GC.topLevelDecls(src)].sort().join() === "A,B,C,F,T,v", "go: top-level declarations (methods and init excluded)");
+    ok(JSON.stringify(GC.importsWithNames(src)) === JSON.stringify([{ name: "isatty", path: "github.com/mattn/go-isatty" }, { name: null, path: "os" }]), "go: imports with local names");
+    ok(GC.usesName("package x\nfunc g() { readAll() }\n", "readAll") && !GC.usesName("package x\nfunc g() { out := 1; _ = out }\n", "out"), "go: a local of the same name is not a use of the package-level symbol");
+    ok(!GC.usesName("package x\n// readAll is not called\nvar s = \"readAll\"\n", "readAll"), "go: comments and strings are not uses");
+    const gm = parseGoMod("module example.com/app\n\ngo 1.22\n\nrequire (\n\tgithub.com/a/b v1.2.3\n\tgithub.com/c/d v0.1.0 // indirect\n)\nrequire github.com/e/f v2.0.0\nreplace github.com/a/b => github.com/x/b v1.2.4\n");
+    ok(gm.module === "example.com/app" && gm.require.size === 3 && gm.replace.get("github.com/a/b").path === "github.com/x/b", "go: go.mod requires and replaces");
+  }
+
+  // --- static evidence: a Go module whose dependency has no wasip1 code ---
+  {
+    const app = makeZip({
+      "example.com/app@v1.0.0/go.mod": "module example.com/app\n\ngo 1.22\n\nrequire example.com/tty v0.1.0\n",
+      "example.com/app@v1.0.0/main.go": "package main\n\nimport \"example.com/tty\"\n\nfunc main() { _ = tty.IsTerminal(1) }\n",
+    });
+    const dep = makeZip({
+      "example.com/tty@v0.1.0/go.mod": "module example.com/tty\n",
+      "example.com/tty@v0.1.0/tty_unix.go": "//go:build unix\n\npackage tty\n\nfunc IsTerminal(fd int) bool { return true }\n",
+      "example.com/tty@v0.1.0/tty_windows.go": "package tty\n\nfunc IsTerminal(fd int) bool { return false }\n",
+      "example.com/tty@v0.1.0/doc.go": "package tty\n",
+    });
+    const zips = { "https://proxy.golang.org/example.com/app/@v/v1.0.0.zip": app, "https://proxy.golang.org/example.com/tty/@v/v0.1.0.zip": dep };
+    const fetchFn = async (u) => (zips[u] ? new Response(zips[u]) : new Response("", { status: 404 }));
+    const ev = await goEvidence({ ecosystem: "go", name: "app", version: "1.0.0", goModule: "example.com/app", goPackage: ".", source: { kind: "gomod", module: "example.com/app", version: "v1.0.0" } }, { fetchFn });
+    const w = ev.predicted.find((p) => p.engine === "wasm");
+    ok(w && w.module === "example.com/tty" && /undefined: tty\.IsTerminal/.test(w.detail), "go evidence: predicts the wasip1 'undefined:' failure and names the dependency");
+    ok(!ev.predicted.some((p) => p.engine === "riscv"), "go evidence: the same dependency compiles for linux/riscv64");
+    ok(ev.complete && ev.packages.some((p) => p.name === "example.com/tty" && p.version === "v0.1.0"), "go evidence: complete, and the dependency is listed for knowledge rules");
+    const t = triage({ resolved: { ecosystem: "go", name: "app", version: "1.0.0", goModule: "example.com/app", source: { kind: "gomod", module: "example.com/app", version: "v1.0.0" } }, evidence: { ...ev, needs: [], packages: [] }, profiles: profilesFor({ elf: "0.3.0", wasm: "0.3.0", sdk: "0.3.0", nodeElf: "0.1.0" }) });
+    ok(t.engines.find((e) => e.engine === "wasm").verdict === "blocked" && t.engines.find((e) => e.engine === "wasm").reasons[0].code === "predicted-build-failure", "go evidence: a predicted failure blocks the engine (a prediction, not 'impossible')");
+    const z = await zipRead(dep, (n) => n.endsWith(".go"));
+    ok(z.names.length === 4 && z.files.size === 3, "archive: zip central directory + selected entries");
+  }
+
+  // --- static evidence: Rust ---
+  {
+    const R5 = RUST_TARGETS;
+    ok(evalCfg("unix", R5.riscv) === true && evalCfg("unix", R5.wasm) === false && evalCfg('target_os = "wasi"', R5.wasm) === true, "rust cfg: unix / target_os");
+    ok(evalCfg('all(not(windows), not(target_arch = "riscv64"))', R5.riscv) === false && evalCfg('all(not(windows), not(target_arch = "riscv64"))', R5.wasm) === true, "rust cfg: all/not (fd's jemalloc condition)");
+    ok(evalCfg('feature = "x"', R5.wasm) === null && evalCfg('any(unix, feature = "x")', R5.riscv) === true, "rust cfg: unknown predicates are three-valued");
+    const lock = parseCargoLock('version = 3\n\n[[package]]\nname = "app"\nversion = "1.0.0"\ndependencies = [\n "jemallocator",\n "regex 1.10.0",\n]\n\n[[package]]\nname = "jemallocator"\nversion = "0.5.4"\ndependencies = [\n "jemalloc-sys",\n]\n\n[[package]]\nname = "jemalloc-sys"\nversion = "0.5.4"\n\n[[package]]\nname = "regex"\nversion = "1.10.0"\n');
+    ok(lock.length === 4 && lock[0].deps.join() === "jemallocator,regex", "rust: Cargo.lock packages and dependency names");
+    const toml = '[package]\nname = "app"\n\n[features]\ndefault = [\n    "base",\n]\nbase = ["use-jemalloc"]\nuse-jemalloc = ["jemallocator"]\nother = ["dep:extra"]\n\n[dependencies.regex]\nversion = "1"\n\n[dependencies.extra]\nversion = "1"\noptional = true\n\n[target.\'cfg(all(not(windows), not(target_arch = "riscv64")))\'.dependencies.jemallocator]\nversion = "0.5"\noptional = true\n';
+    const direct = directDependencies(toml);
+    ok([...direct.get("jemallocator")].join() === "wasm" && [...direct.get("regex")].sort().join() === "riscv,wasm", "rust: target-specific dependency evaluated per engine; multi-line default features enable it");
+    ok(direct.get("extra").size === 0, "rust: an optional dependency no default feature enables is built for no engine");
+    const eng = packageEngines(lock, "app", direct);
+    ok([...eng.get("jemalloc-sys@0.5.4")].join() === "wasm", "rust: engines propagate to transitive dependencies");
+    const gated = ungatedUnixUses([
+      { name: "src/lib.rs", src: "#[cfg(unix)]\nmod unix;\nmod util;\n" },
+      { name: "src/unix.rs", src: "use std::os::unix::fs::PermissionsExt;\n" },
+      { name: "src/util.rs", src: "#[cfg(unix)]\npub fn f(\n    p: &Path,\n) -> bool {\n    use std::os::unix::ffi::OsStrExt;\n    true\n}\n" },
+      { name: "src/main.rs", src: "use std::os::unix::process::CommandExt;\nfn main() {}\n" },
+    ]);
+    ok(gated.length === 1 && gated[0].file === "src/main.rs", "rust: unix uses gated by a cfg'd module or a cfg'd multi-line item are not counted; an ungated one is");
+  }
+
+  // --- static evidence: npm ---
+  {
+    const S = await import("../import/core/triage/semver.mjs");
+    const N = await import("../import/core/triage/npm.mjs");
+    ok(S.satisfies("1.2.3", "^1.0.0") && !S.satisfies("2.0.0", "^1.0.0") && S.satisfies("0.2.5", "^0.2.1") && !S.satisfies("0.3.0", "^0.2.1") && S.satisfies("0.0.3", "^0.0.3") && !S.satisfies("0.0.4", "^0.0.3"), "semver: caret ranges incl. 0.x");
+    ok(S.satisfies("1.2.9", "~1.2.3") && !S.satisfies("1.3.0", "~1.2.3") && S.satisfies("1.4.0", "1.x") && S.satisfies("2.0.0", ">=1.0.0 <3") && !S.satisfies("3.0.0", ">=1.0.0 <3"), "semver: tilde, x-ranges, comparator sets");
+    ok(S.satisfies("1.5.0", "1.0.0 - 2.0.0") && S.satisfies("3.1.0", "^1.0.0 || ^3.0.0") && S.satisfies("9.9.9", "*"), "semver: hyphen ranges, ||, *");
+    ok(!S.satisfies("2.0.0-beta.1", "^1.0.0 || >=2.0.0") && S.satisfies("2.0.0-beta.2", ">=2.0.0-beta.1"), "semver: prereleases only when the range names one on the same tuple");
+    ok(S.maxSatisfying(["1.0.0", "1.4.2", "1.10.0", "2.0.0"], "^1.0.0") === "1.10.0" && S.maxSatisfying(["1.0.0", "1.4.2"], "^1.0.0", "1.0.0") === "1.0.0", "semver: highest match, dist-tags.latest preferred");
+    const uses = N.builtinUses('const fs = require("fs");\nimport { join } from "node:path";\nconst h = await import("http2");\nrequire("left-pad");');
+    ok(JSON.stringify(uses) === JSON.stringify([{ name: "fs", how: "require" }, { name: "path", how: "esm" }, { name: "http2", how: "dynamic" }]), "npm: built-in uses with how they are loaded; packages are not built-ins");
+    ok(N.apiUses('fs.createReadStream(p).pipe(x)').join() === "fs.createReadStream" && N.apiUses('const { cpSync } = require("node:fs")').join() === "fs.cpSync" && N.apiUses("fs.readFileSync(p)").length === 0, "npm: watched fs functions are found, supported ones are not");
+    // A tiny registry: app → a@^1 (hoisted) and b → a@^2 (nested under b).
+    const doc = (versions, latest) => ({ "dist-tags": { latest }, versions });
+    const v = (deps = {}, extra = {}) => ({ dependencies: deps, dist: { tarball: "https://registry.npmjs.org/x/-/x.tgz", integrity: "sha512-AAAA" }, ...extra });
+    const REG = {
+      a: doc({ "1.0.0": v(), "1.2.0": v(), "2.1.0": v() }, "2.1.0"),
+      b: doc({ "1.0.0": v({ a: "^2.0.0" }) }, "1.0.0"),
+      "@esbuild/linux-x64": doc({ "1.0.0": v({}, { os: ["linux"], cpu: ["x64"] }) }, "1.0.0"),
+    };
+    const fetchFn = async (u) => { const n = decodeURIComponent(u.replace("https://registry.npmjs.org/", "")); return REG[n] ? new Response(JSON.stringify(REG[n])) : new Response("{}", { status: 404 }); };
+    const t = await N.resolveNpmTree({ npm: { dependencies: { a: "^1.0.0", b: "^1.0.0" }, optionalDependencies: { "@esbuild/linux-x64": "1.0.0" } } }, { fetchFn });
+    ok(t.tree.map((p) => `${p.path}@${p.version}`).join() === "node_modules/a@1.2.0,node_modules/b@1.0.0,node_modules/b/node_modules/a@2.1.0", "npm tree: hoisted where possible, nested on conflict (as npm lays it out)");
+    ok(t.platformOptional.length === 1 && t.platformOptional[0].name === "@esbuild/linux-x64", "npm tree: os/cpu-restricted optionals are recognized as platform binaries, not installed");
+    const profiles = profilesFor({ elf: "0.3.0", wasm: "0.3.0", sdk: "0.3.0", nodeElf: "0.1.0" });
+    const app = { ecosystem: "npm", name: "json5", version: "2.2.3", source: { kind: "npm", name: "json5", version: "2.2.3" } };
+    const tri = triage({ resolved: app, evidence: { needs: [], packages: [], builtins: [{ name: "fs", strength: "hard" }], apis: [{ api: "fs.createReadStream", strength: "hard", source: "json5/lib/cli.js" }] }, profiles });
+    ok(tri.engines.find((e) => e.engine === "node").verdict === "impossible" && tri.engines.find((e) => e.engine === "riscv-node").verdict === "plausible", "triage: a missing fs function used by the CLI entry rules nodert out; real Node on RISC-V stays viable");
+  }
+
+  // --- feasibility triage (ADR-0018) ---
+  {
+    const problems = checkProfiles();
+    ok(problems.length === 0, `engine profiles cover the pinned runtimes${problems.length ? `: ${problems.join("; ")}` : ""}`);
+    const profiles = profilesFor({ elf: "0.3.0", wasm: "0.3.0", sdk: "0.3.0", nodeElf: "0.1.0" });
+    const goApp = (module, version) => ({ ecosystem: "go", name: module.split("/").pop(), version: version.replace(/^v/, ""), goModule: module, source: { kind: "gomod", module, version } });
+    const rustApp = (name, version) => ({ ecosystem: "rust", name, version, source: { kind: "crate", name, version } });
+    const v = (r, engine) => r.engines.find((e) => e.engine === engine);
+
+    // Go: the runtime's heap arena needs large reservations the RISC-V runner cannot give.
+    const g = triage({ resolved: goApp("github.com/tomnomnom/gron", "v0.7.1"), evidence: baselineEvidence(goApp("github.com/tomnomnom/gron", "v0.7.1")), profiles });
+    ok(v(g, "riscv").verdict === "impossible" && v(g, "riscv").reasons[0].capability === "mmap.reserve-large", "triage: Go on RISC-V is impossible (mmap.reserve-large)");
+    ok(v(g, "wasm").verdict === "plausible", "triage: Go on wasm is plausible without further evidence");
+    // A dependency rule from the knowledge base blocks wasm, naming the dependency.
+    const ge = baselineEvidence(goApp("github.com/tomnomnom/gron", "v0.7.1"));
+    ge.packages.push({ name: "github.com/fatih/color", version: "v1.7.0", scope: "dependency" });
+    const g2 = triage({ resolved: goApp("github.com/tomnomnom/gron", "v0.7.1"), evidence: ge, profiles });
+    ok(v(g2, "wasm").verdict === "blocked" && /fatih\/color@v1\.7\.0/.test(v(g2, "wasm").reasons[0].detail), "triage: gron's fatih/color v1.7.0 blocks wasm, naming the dependency");
+    ok(orderEngines(g2).viable.length === 0, "triage: gron has no viable engine — zero containers");
+    const ge3 = baselineEvidence(goApp("github.com/tomnomnom/gron", "v0.7.1"));
+    ge3.packages.push({ name: "github.com/fatih/color", version: "v1.18.0", scope: "dependency" });
+    ok(v(triage({ resolved: goApp("github.com/tomnomnom/gron", "v0.7.1"), evidence: ge3, profiles }), "wasm").verdict === "plausible", "triage: an exact-version rule does not fire for another version");
+    // App-scoped rules match the app, not a dependency of the same name.
+    const sd = triage({ resolved: rustApp("sd", "1.0.0"), evidence: baselineEvidence(rustApp("sd", "1.0.0")), profiles });
+    ok(v(sd, "wasm").verdict === "blocked" && v(sd, "riscv").verdict === "blocked", "triage: sd 1.0.0 is blocked on both engines by recorded evidence");
+    ok(v(triage({ resolved: rustApp("sd", "1.1.0"), evidence: baselineEvidence(rustApp("sd", "1.1.0")), profiles }), "wasm").verdict === "plausible", "triage: a newer sd is not pre-judged");
+    // jemalloc only matters when the app enables it for the RISC-V target.
+    const rg = baselineEvidence(rustApp("ripgrep", "14.1.1"));
+    rg.packages.push({ name: "jemalloc-sys", version: "0.5.4+5.3.0-patched", scope: "dependency", engines: ["riscv"] });
+    const rgT = triage({ resolved: rustApp("ripgrep", "14.1.1"), evidence: rg, profiles });
+    ok(v(rgT, "riscv").verdict === "blocked" && v(rgT, "wasm").verdict === "plausible", "triage: ripgrep's musl-only jemalloc blocks RISC-V, not wasm");
+    rg.packages[1].engines = ["wasm"];
+    ok(v(triage({ resolved: rustApp("ripgrep", "14.1.1"), evidence: rg, profiles }), "riscv").verdict === "plausible", "triage: a jemalloc not enabled for the RISC-V target does not block it");
+    // Soft needs make an engine risky, not impossible; risky still builds, after plausible ones.
+    const thr = baselineEvidence(rustApp("par", "1.0.0"));
+    thr.needs.push({ capability: "threads.parallel", strength: "soft", why: "spawns threads", source: "src/main.rs" });
+    const thrT = triage({ resolved: rustApp("par", "1.0.0"), evidence: thr, profiles });
+    ok(v(thrT, "wasm").verdict === "risky" && v(thrT, "riscv").verdict === "risky", "triage: a soft need of a missing/limited capability is risky");
+    const ord = orderEngines({ ecosystem: "rust", engines: [{ engine: "wasm", verdict: "risky" }, { engine: "riscv", verdict: "plausible" }] }); const ord2 = orderEngines({ ecosystem: "rust", engines: [{ engine: "wasm", verdict: "plausible" }, { engine: "riscv", verdict: "likely" }] });
+    ok(ord.viable.map((e) => e.engine).join() === "wasm,riscv" && ord2.viable.map((e) => e.engine).join() === "riscv,wasm", "triage: cheapest engine first, a risk does not reorder, positive evidence does");
+    // Learned rules: the exact app version on that engine.
+    const learned = [{ engine: "wasm", package: "zet", version: "2.1.0", reason: "build failed before: unsupported-target", evidence: "import abc" }];
+    ok(v(triage({ resolved: rustApp("zet", "2.1.0"), evidence: baselineEvidence(rustApp("zet", "2.1.0")), profiles, learned }), "wasm").verdict === "blocked", "triage: a learned failure blocks the identical rebuild");
+    ok(v(triage({ resolved: rustApp("zet", "2.2.0"), evidence: baselineEvidence(rustApp("zet", "2.2.0")), profiles, learned }), "wasm").verdict === "plausible", "triage: a learned failure does not cover a new version");
+    // Boa has no CLI contract yet: blocked with a policy reason.
+    const js = triage({ resolved: { ecosystem: "npm", name: "x", version: "1.0.0", source: { kind: "npm", name: "x", version: "1.0.0" } }, evidence: { needs: [], packages: [], builtins: [] }, profiles });
+    ok(v(js, "boa").verdict === "blocked" && v(js, "boa").reasons.some((r) => r.code === "no-cli-contract"), "triage: boa is blocked until a CLI contract exists");
+    // The knowledge digest changes when a rule changes (so an import is re-triaged).
+    const d1 = await knowledgeDigest(profiles), d2 = await knowledgeDigest(profiles, [...RULES, { id: "x", ecosystem: "go", package: "p", versions: "*", scope: "dependency", engine: "wasm", effect: "blocked", reason: "r" }]);
+    ok(/^[0-9a-f]{64}$/.test(d1) && d1 !== d2, "triage: knowledge digest covers the rules");
+    ok(RULES.every((r) => r.id && r.reason && r.evidence?.length && ["blocked", "risky"].includes(r.effect)), "knowledge: every rule has an id, a reason, evidence and a known effect");
+  }
   const throws = (fn) => { try { fn(); return false; } catch { return true; } };
   const rejects = async (fn) => { try { await fn(); return false; } catch (e) { return e; } };
 
@@ -75,17 +252,20 @@ export default async function run(ok) {
     source: { kind: "gomod", module: "mvdan.cc/sh/v3", version: "v3.10.0", url: "https://proxy.golang.org/mvdan.cc/sh/v3/@v/v3.10.0.zip", sha256: "f".repeat(64), h1: "h1:abc=" }, prebuilt: [] };
   {
     const p = getPolicy();
-    const a = plan(rustResolved, p, { nanoVersion: "0.3.0" });
-    ok(a.attempts.map((x) => x.target).join() === "wasm32-wasip1,riscv64gc-linux-musl" && a.skipped.length === 0, "plan: rust attempts both targets in policy order");
-    ok(JSON.stringify(a) === JSON.stringify(plan(rustResolved, p, { nanoVersion: "0.3.0" })), "plan: deterministic");
-    const g = plan(goResolved, p, { nanoVersion: "0.3.0" });
-    ok(g.attempts.length === 1 && g.attempts[0].target === "wasm32-wasip1" && g.skipped[0].reason === "go-runtime-arena-mmap", "plan: Go riscv64 skipped as a known runtime blocker, with reason");
-    ok(plan(goResolved, p, { nanoVersion: "9.9.9" }).attempts.length === 2, "plan: blocker is tied to the runtime version");
-    const pre = plan(rustResolved, p, { nanoVersion: "0.3.0", prebuiltVerified: [{ name: "fd-riscv64-musl.tar.gz", url: "https://github.com/sharkdp/fd/releases/download/v10.2.0/fd-riscv64-musl.tar.gz", sha256: "a".repeat(64) }] });
+    const profiles = profilesFor({ elf: "0.3.0", wasm: "0.3.0", sdk: "0.3.0", nodeElf: "0.1.0" });
+    const a = plan(rustResolved, p, { profiles });
+    ok(a.attempts.map((x) => x.target).join() === "wasm32-wasip1,riscv64gc-linux-musl" && a.skipped.length === 0, "plan: rust attempts both targets, cheapest first");
+    ok(JSON.stringify(a) === JSON.stringify(plan(rustResolved, p, { profiles })), "plan: deterministic");
+    const g = plan(goResolved, p, { profiles });
+    ok(g.attempts.length === 1 && g.attempts[0].target === "wasm32-wasip1" && g.skipped[0].reason === "impossible" && /heap arena/.test(g.skipped[0].detail), "plan: Go riscv64 skipped as impossible (no large reservations), with the reason");
+    ok(g.skipped[0].unblockedBy.some((u) => u.kind === "nano" && u.capability === "mmap.reserve-large"), "plan: the skip says what nano would need");
+    ok(plan(goResolved, p, {}).attempts.length === 2, "plan: without a profile for the runtime nothing is ruled out");
+    ok(plan(goResolved, p, { profiles, force: ["riscv"] }).attempts.length === 2, "plan: an operator can force an engine the triage rules out");
+    const pre = plan(rustResolved, p, { profiles, prebuiltVerified: [{ name: "fd-riscv64-musl.tar.gz", url: "https://github.com/sharkdp/fd/releases/download/v10.2.0/fd-riscv64-musl.tar.gz", sha256: "a".repeat(64) }] });
     ok(pre.attempts.length === 3 && pre.attempts[1].strategy === "prebuilt" && pre.attempts[1].target === "riscv64gc-linux-musl", "plan: verified prebuilt asset tried before compiling that target");
-    ok(throws(() => plan({ ...rustResolved, bins: ["a", "b"], name: "zzz" }, p, { nanoVersion: "0.3.0" })), "plan: several binaries without --bin is an error");
-    ok(throws(() => plan(rustResolved, p, { nanoVersion: "0.3.0", bin: "nope" })), "plan: unknown --bin rejected");
-    ok(throws(() => plan({ ...rustResolved, bins: null }, p, { nanoVersion: "0.3.0", bin: "fd; rm -rf /" })), "plan: shell metacharacters in a binary name rejected");
+    ok(throws(() => plan({ ...rustResolved, bins: ["a", "b"], name: "zzz" }, p, {})), "plan: several binaries without --bin is an error");
+    ok(throws(() => plan(rustResolved, p, { bin: "nope" })), "plan: unknown --bin rejected");
+    ok(throws(() => plan({ ...rustResolved, bins: null }, p, { bin: "fd; rm -rf /" })), "plan: shell metacharacters in a binary name rejected");
 
     const nt = normalizeTests([{ id: "find", argv: ["fd", "x", "/in"], fixtures: [{ from: "fixtures/a.txt", to: "/in/a.txt" }] }], "fd", p);
     ok(nt.tests[0].smoke && nt.tests[0].argv.join(" ") === "fd --version" && nt.primary === 1, "tests: smoke test prepended, primary is the first functional test");
@@ -109,7 +289,7 @@ export default async function run(ok) {
   // --- templates: consumable by the catalog's existing readers ---
   {
     const p = getPolicy();
-    const a = plan(rustResolved, p, { nanoVersion: "0.3.0" });
+    const a = plan(rustResolved, p, {});
     const wasm = a.attempts[0], elf = a.attempts[1];
     const tomlW = T.recipeToml({ name: "fd", version: "10.2.0", target: wasm.target, license: "MIT OR Apache-2.0", source: gitSrc, bin: "fd", topics: ["Text"], requested: "github:sharkdp/fd@v10.2.0" });
     const pw = parseToml(tomlW);
@@ -125,7 +305,7 @@ export default async function run(ok) {
     ok(shE.includes('clone_pinned "$REPO" "$REV" "$SHA" .src') && shE.includes(gitSrc.commit) && shE.includes("cargo zigbuild --release --locked --target riscv64gc-unknown-linux-musl") && shE.includes("ensure_cargo_zigbuild"), "template: rust elf build.sh pins the commit and builds --locked via zigbuild");
     const shW = T.buildScript(wasm);
     ok(shW.includes("cargo build --release --locked --target wasm32-wasip1") && shW.includes("release/'fd.wasm' out/'fd'") && !shW.includes("zigbuild --release"), "template: rust wasm build.sh");
-    const g = plan(goResolved, p, { nanoVersion: "9.9.9" });
+    const g = plan(goResolved, p, {});
     const goW = T.buildScript(g.attempts[0]), goE = T.buildScript(g.attempts[1]);
     ok(/wasip1/.test(goW) && /go build/.test(goW), "template: Go wasm build.sh trips the wasm-toolchains action grep (wasip1 + go build)");
     ok(goW.includes("GOFLAGS=-mod=readonly GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0") && goW.includes("-trimpath") && goW.includes('fetch_sha256 "$URL" .src.zip "$SHA256"'), "template: Go build is -mod=readonly -trimpath from a sha256-pinned zip");
@@ -253,6 +433,18 @@ export default async function run(ok) {
     ok(c("error: no bin target named `foo`") === "missing-binary", "classify: missing binary");
     ok(R.classifyFailure("", { timedOut: true }).class === "resource-budget", "classify: timeout");
     ok(c("something odd\nlast line") === "unknown", "classify: unknown keeps the last line");
+    // Allocator before the generic build-script rule; a mere mention is not a failure.
+    ok(c("   Compiling jemalloc-sys v0.5.4\nerror: failed to run custom build command for `jemalloc-sys v0.5.4+5.3.0-patched`") === "allocator", "classify: a failing jemalloc build script is an allocator failure, not a generic C dependency");
+    ok(c("   Compiling jemalloc-sys v0.5.4\nerror[E0425]: cannot find value `x`") === "compile-error", "classify: compiling jemalloc-sys is not itself a failure");
+    ok(c("main.go: function too big (exceeds 65536 blocks)") === "toolchain-limit", "classify: Go wasm function-size limit");
+    // Attribution: the dependency a deterministic failure comes from.
+    const goLog = "# github.com/atotto/clipboard\n/home/builder/go/pkg/mod/github.com/atotto/clipboard@v0.1.4/clipboard.go:12:9: undefined: readAll";
+    ok(JSON.stringify(R.classifyFailure(goLog).culprit) === JSON.stringify({ ecosystem: "go", package: "github.com/atotto/clipboard", version: "v0.1.4" }), "attribute: Go module named by the failing file in the module cache");
+    ok(R.attributeFailure("/root/go/pkg/mod/github.com/!burnt!sushi/toml@v1.3.2/decode.go:1:1: undefined: x").package === "github.com/BurntSushi/toml", "attribute: Go module-cache case encoding is decoded");
+    ok(R.attributeFailure("error: failed to run custom build command for `ring v0.17.8`").package === "ring", "attribute: Rust crate whose build script failed");
+    ok(R.attributeFailure("error[E0432]: unresolved import `std::os::unix`\n  --> /home/b/.cargo/registry/src/index.crates.io-6f17d22bba15001f/termios-0.3.3/src/lib.rs:5:5").version === "0.3.3", "attribute: Rust compile error located in a registry crate");
+    ok(R.attributeFailure("error[E0308]: mismatched types\n  --> src/main.rs:3:5") === null, "attribute: an error in the app's own code names no dependency");
+    ok(R.classifyFailure("curl: (6) Could not resolve host: x /pkg/mod/a@v1/b.go:1:1: ").culprit === undefined, "attribute: never for retryable (infrastructure) failures");
     ok(R.canTransition("qualifying", "awaiting-review") && !R.canTransition("building", "published") && !R.canTransition("published", "building"), "states: only legal transitions");
     const pass = { status: "pass" }, gates = { G0: pass, G1: pass, G2: pass, G3: pass, G4: pass, G5: pass, G6: pass, G7: { status: "skip" } };
     ok(R.attemptVerdict(gates) === "qualified", "verdict: all gates pass → qualified");
@@ -277,5 +469,40 @@ export default async function run(ok) {
       ["fixture traversal", { ...refBase, tests: [{ id: "t", argv: ["fd"], fixtures: [{ to: "/in/../etc/x", sha256: "a".repeat(64) }] }] }],
       ["test for another binary", { ...refBase, tests: [{ id: "t", argv: ["sh", "-c", "id"] }] }],
     ]) ok(throws(() => validateRequest(bad)), `executor: rejects ${what}`);
+  }
+
+  // --- executor serve mode: one attempt, then exit (container stops billing) ---
+  {
+    const { spawn } = await import("node:child_process");
+    const { createServer } = await import("node:http");
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join, dirname } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const listen = (srv) => new Promise((r) => srv.listen(0, "127.0.0.1", () => r(srv.address().port)));
+    let result = null;
+    const cb = createServer((rq, rs) => {
+      const chunks = [];
+      rq.on("data", (c) => chunks.push(c)).on("end", () => {
+        if (rq.method === "POST" && rq.url.endsWith("/result")) result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        rs.writeHead(200).end("{}");
+      });
+    });
+    const cbPort = await listen(cb);
+    const probe = createServer(); const port = await listen(probe); await new Promise((r) => probe.close(r));
+    const work = mkdtempSync(join(tmpdir(), "executor-test-"));
+    const exe = join(dirname(fileURLToPath(import.meta.url)), "..", "import", "node", "executor.mjs");
+    const child = spawn(process.execPath, [exe, "serve"], { env: { PATH: process.env.PATH, HOME: work, PORT: String(port), FACTORY_WORK: work, EXECUTOR_EXIT_AFTER_ATTEMPT: "1" }, stdio: "ignore" });
+    const exited = new Promise((r) => child.on("exit", (code) => r(code)));
+    let up = false;
+    for (let i = 0; i < 50 && !up; i++) { try { up = (await fetch(`http://127.0.0.1:${port}/healthz`)).ok; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+    const request = { schema: 1, attemptId: "t-b0-g1", kind: "build", name: "fd", bin: "fd", fencing: 1, files: { "build.sh": "#!/bin/sh\nexit 3\n" }, limits: { wallSeconds: 30, outputBytes: 1024, logBytes: 4096 } };
+    const ack = up ? await fetch(`http://127.0.0.1:${port}/run`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request, callback: { url: `http://127.0.0.1:${cbPort}/internal/attempts/t-b0-g1`, token: "t" } }) }) : null;
+    const code = await Promise.race([exited, new Promise((r) => setTimeout(() => r("timeout"), 20000))]);
+    if (code === "timeout") child.kill("SIGKILL");
+    cb.close(); rmSync(work, { recursive: true, force: true });
+    ok(ack?.status === 202, "executor serve: accepts the attempt");
+    ok(result?.attemptId === "t-b0-g1" && result.status === "failed", "executor serve: posts the failed build's result");
+    ok(code === 0, "executor serve: with EXECUTOR_EXIT_AFTER_ATTEMPT=1 it exits after delivering the result");
   }
 }

@@ -22,12 +22,15 @@ export const LOCK_SCHEMA = 1;
 // earlier verdicts (new gate, stricter check, different harness semantics).
 export const HARNESS_REVISION = 1;
 
-export async function importKey({ requested, resolved, targets, policy, testsDigest: td = null, options = null }) {
+export async function importKey({ requested, resolved, targets, policy, testsDigest: td = null, options = null, knowledge = null }) {
   return hashCanonical({
     // The tests and build options are part of the request: asking for the same
     // source with different tests or a different binary is a different job.
     tests: td,
     options,
+    // Engine profiles + knowledge rules the triage used (triage/knowledgeDigest):
+    // a changed rule re-triages instead of reusing an earlier answer.
+    ...(knowledge ? { knowledge } : {}),
     requested,
     version: resolved.version,
     source: immutableSource(resolved.source),

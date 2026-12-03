@@ -4,6 +4,7 @@
 //
 // userland catalog import — turn an upstream reference into a qualified recipe.
 //
+//   node tools/import/cli.mjs triage <ref>          which engines can run it — no build, no Docker
 //   node tools/import/cli.mjs add <ref> [options]
 //   node tools/import/cli.mjs list
 //   node tools/import/cli.mjs status  <id>
@@ -25,6 +26,8 @@
 //   --features f1,f2  --no-default-features  --cargo-package <p>    Rust build selection
 //   --name <recipe-name>  --topics A,B  --select <target>  --policy <id>
 //   --image <builder-image>  --force  --write  --verbose
+//   --all-targets           keep building after the first target qualifies (default: stop)
+//   --force-engine e1,e2    attempt engines the triage rules out (riscv, wasm)
 //
 // Builds run in the pinned builder image (factory/containers/builder). Nothing
 // is pushed, published or signed by this tool: its output is a recipe for review.
@@ -34,8 +37,14 @@ import { dirname, join, resolve } from "node:path";
 import { runImport, writeRecipe, factoryPaths, CATALOG_ROOT } from "./node/import.mjs";
 import { dockerAvailable } from "./node/docker.mjs";
 import { FsStore } from "./node/store-fs.mjs";
+import { parseRef } from "./core/ref.mjs";
+import { resolve as resolveSource } from "./core/resolve.mjs";
+import { triage, orderEngines } from "./core/triage/index.mjs";
+import { gatherEvidence } from "./core/triage/evidence.mjs";
+import "./core/triage/extractors.mjs";
+import { profilesFor } from "./engines/profiles.mjs";
 
-const BOOL = new Set(["force", "write", "verbose", "no-default-features", "help"]);
+const BOOL = new Set(["force", "write", "verbose", "no-default-features", "help", "all-targets", "json"]);
 const MULTI = new Set(["test"]);
 
 function parseArgs(argv) {
@@ -53,7 +62,7 @@ function parseArgs(argv) {
 }
 
 function die(msg, code = 1) { console.error(`error: ${msg}`); process.exit(code); }
-const usage = () => { console.log(readFileSync(new URL(import.meta.url), "utf8").split("\n").filter((l) => l.startsWith("//")).slice(3, 28).map((l) => l.replace(/^\/\/ ?/, "")).join("\n")); };
+const usage = () => { console.log(readFileSync(new URL(import.meta.url), "utf8").split("\n").filter((l) => l.startsWith("//")).slice(3, 32).map((l) => l.replace(/^\/\/ ?/, "")).join("\n")); };
 
 function findImport(id) {
   const { imports } = factoryPaths();
@@ -94,7 +103,8 @@ async function cmdAdd(a) {
     targets: a.targets ? a.targets.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
     topics: a.topics ? a.topics.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
     features: a.features, noDefaultFeatures: !!a["no-default-features"], cargoPackage: a["cargo-package"],
-    force: !!a.force, verbose: !!a.verbose,
+    force: !!a.force, verbose: !!a.verbose, allTargets: !!a["all-targets"],
+    forceEngines: a["force-engine"] ? a["force-engine"].split(",").map((s) => s.trim()).filter(Boolean) : undefined,
     log: (l) => console.error(`[import] ${l}`),
   };
   const r = await runImport(ref, opts);
@@ -111,11 +121,36 @@ async function cmdAdd(a) {
   process.exit(r.record.status === "awaiting-review" ? 0 : r.record.status === "incompatible" ? 3 : 4);
 }
 
+// Feasibility only: resolve, gather static evidence, print a verdict per engine.
+// No container, no Docker. Exit 0 if some engine is viable, 3 if none is.
+async function cmdTriage(a) {
+  const ref = a._[1];
+  if (!ref) die("usage: triage <ref>", 2);
+  const resolved = await resolveSource(parseRef(ref), { githubToken: process.env.GITHUB_TOKEN || process.env.GH_TOKEN });
+  const lock = JSON.parse(readFileSync(join(CATALOG_ROOT, "tools", "nano-runtime.lock.json"), "utf8"));
+  const evidence = await gatherEvidence(resolved, { githubToken: process.env.GITHUB_TOKEN || process.env.GH_TOKEN });
+  const t = triage({ resolved, evidence, profiles: profilesFor(lock) });
+  const { viable } = orderEngines(t);
+  if (a.json) { console.log(JSON.stringify({ app: resolved.name, version: resolved.version, ...t, order: viable.map((e) => e.engine) }, null, 2)); }
+  else {
+    console.log(`${resolved.name} ${resolved.version} (${resolved.ecosystem}) — ${evidence.packages.length} package(s) examined${evidence.complete ? "" : ", evidence incomplete"}`);
+    for (const e of t.engines) {
+      console.log(`  ${e.engine.padEnd(10)} ${e.verdict.toUpperCase()}`);
+      for (const r of e.reasons) console.log(`      ${r.detail}`);
+      for (const u of e.unblockedBy) console.log(`      would change with: ${u.detail}`);
+    }
+    for (const n of t.notes) console.log(`  note: ${n}`);
+    console.log(viable.length ? `build order: ${viable.map((e) => e.engine).join(" → ")} (stops at the first that qualifies)` : "no viable engine: nothing would be built");
+  }
+  process.exit(viable.length ? 0 : 3);
+}
+
 async function main() {
   const a = parseArgs(process.argv.slice(2));
   const cmd = a._[0];
   if (!cmd || a.help) { usage(); process.exit(cmd ? 0 : 2); }
   switch (cmd) {
+    case "triage": return cmdTriage(a);
     case "add": return cmdAdd(a);
     case "list": {
       const { imports } = factoryPaths();

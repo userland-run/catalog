@@ -43,5 +43,6 @@ USER qualifier
 ENV FACTORY_ROLE=qualifier FACTORY_RUNTIME_DIR=/opt/runtime FACTORY_WORK=/work
 WORKDIR /work
 EXPOSE 8080
-ENTRYPOINT ["node", "/opt/catalog/tools/import/node/executor.mjs"]
+# --expose-gc: qualification frees each pass's guest memory explicitly (qualify.mjs).
+ENTRYPOINT ["node", "--expose-gc", "/opt/catalog/tools/import/node/executor.mjs"]
 CMD ["serve"]

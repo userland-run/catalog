@@ -38,6 +38,8 @@ export class ImportWorkflow extends WorkflowEntrypoint {
         if (!res.ok && res.status !== 202) throw new Error(`executor refused the attempt: HTTP ${res.status}`);
       },
       proposePr: (pr) => proposeRecipePr(env, pr),
+      // No token configured: stage the recipe in R2 instead of failing the import.
+      canProposePr: () => !!env.GITHUB_PR_TOKEN,
     };
     return runImportPipeline(env, event.payload, stepApi, deps);
   }
