@@ -16,7 +16,7 @@ permissions:
 
 env:
   # Runtime pins live in tools/nano-runtime.lock.json — see publish.yml.
-  NANO_VERSION: "0.3.0"
+  NANO_VERSION: "1.0.0-rc.4"
   NANO_NODE_VERSION: "0.1.0"
   # Where the image recipes (busybox, node, the _*-fixture-test recipes) fetch
   # their prebuilt RISC-V ELF. Their build.sh pins each asset's sha256 to this
@@ -30,6 +30,9 @@ jobs:
       recipes: ${{ steps.list.outputs.recipes }}
     steps:
       - uses: actions/checkout@v4
+      # The conformance runner's dispatcher and MemFS are nano's, verbatim.
+      - name: Vendored nano files match tools/vendor/PINNED.md
+        run: bash tools/vendor/sync-nano.sh --check
       - id: list
         run: |
           # Emit a JSON array of ALL recipe names for the matrix, minus quarantined

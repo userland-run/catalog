@@ -35,8 +35,11 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, resolve, relative, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { MemFS } from "./vendor/memfs.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+// nano's own MemFS and single-process FS dispatcher, vendored verbatim
+// (tools/vendor/PINNED.md, tools/vendor/sync-nano.sh).
+import { MemFS } from "./vendor/nano/kernel/vfs/memfs.mjs";
+import { createHarnessFs } from "./vendor/nano/test/lib/harness-fs.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -53,23 +56,34 @@ function makeSeededRandom(seed) {
   };
 }
 
-// ---- VM struct offsets (must match nano/src/types.rs; same as run.mjs) ----
-const OFF_SP = 16;          // x[2]
-const OFF_A0 = 80;          // x[10]
-const OFF_BRK_START = 560;  // brk/memory block
-const OFF_BRK_CURRENT = 568;
-const OFF_STATUS = 528;
-const OFF_CWD = 3680;
-const FD_TABLE_OFF = 600, FD_ENTRY_SIZE = 24, MAX_FDS = 64;
-const FD_TYPE_NONE = 0, FD_TYPE_STDIN = 1, FD_TYPE_STDERR = 3, FD_TYPE_FILE = 4, FD_TYPE_DIR = 5, FD_TYPE_PIPE = 6;
+// ---- VM struct offsets ----
+// From the nano release's vm-layout.mjs (generated from nano's types.rs),
+// staged next to the wasm by tools/import/node/runtime.mjs, or NANO_LAYOUT=<file>.
+// The vendored dispatcher reads every offset from it. Taken per pass from the
+// pass's own wasm, so a module that imports runPass never pairs one release's
+// wasm with another's layout.
+let LAYOUT, L_VM, L_FD, L_RQ, OFF_SP, OFF_A0, OFF_BRK_START, OFF_BRK_CURRENT, OFF_STATUS, FD_TABLE_OFF, FD_ENTRY_SIZE, MAX_FDS;
+async function useLayout(wasmPath) {
+  const file = process.env.NANO_LAYOUT || join(dirname(resolve(wasmPath)), "vm-layout.mjs");
+  if (!existsSync(file)) {
+    throw new Error(`no vm-layout.mjs next to ${wasmPath} (set NANO_LAYOUT): the runner needs the nano release's layout`);
+  }
+  LAYOUT = { ...(await import(pathToFileURL(resolve(file)).href)), source: file };
+  ({ VM: L_VM, FD_ENTRY: L_FD, FS_REQUEST: L_RQ } = LAYOUT);
+  OFF_SP = L_VM.x + 2 * 8;   // x[2]
+  OFF_A0 = L_VM.x + 10 * 8;  // x[10]
+  OFF_BRK_START = L_VM.brk_start;
+  OFF_BRK_CURRENT = L_VM.brk_current;
+  OFF_STATUS = L_VM.status;
+  FD_TABLE_OFF = L_VM.fd_table; FD_ENTRY_SIZE = L_FD.size; MAX_FDS = LAYOUT.MAX_FDS;
+}
+const FD_TYPE_STDIN = 1, FD_TYPE_FILE = 4;
 
-// FS_PENDING syscall numbers (RISC-V Linux)
-const SYS_GETCWD = 17, SYS_MKDIRAT = 34, SYS_UNLINKAT = 35, SYS_FACCESSAT = 48,
-      SYS_OPENAT = 56, SYS_CLOSE = 57, SYS_GETDENTS64 = 61, SYS_LSEEK = 62,
-      SYS_READ = 63, SYS_WRITE = 64, SYS_PREAD64 = 67, SYS_PWRITE64 = 68, SYS_PREADV = 69, SYS_PWRITEV = 70,
-      SYS_PPOLL = 73,
-      SYS_READLINKAT = 78, SYS_NEWFSTATAT = 79, SYS_FSTAT = 80,
-      SYS_UTIMENSAT = 88, SYS_RENAMEAT2 = 276, SYS_STATX = 291;
+// Syscall numbers (RISC-V Linux) this file handles itself
+const SYS_OPENAT = 56, SYS_CLOSE = 57, SYS_LSEEK = 62, SYS_READ = 63, SYS_WRITE = 64,
+      SYS_PPOLL = 73, SYS_FSTAT = 80;
+// The /dev/__net__ fd's host_fd (nano's NET_SENTINEL_FD)
+const NET_FD = -98;
 
 // Seeded-stdin feed chunk: must stay <= the guest tty ring capacity (8192) so a
 // push into an empty ring never overflows/drops bytes.
@@ -85,6 +99,7 @@ const STDIN_CHUNK = 4096;
  * @returns {object} verdict
  */
 export async function runPass({ wasmPath, elf, run, recipeDir, treeDir }) {
+  await useLayout(wasmPath);
   const wasmBytes = readFileSync(wasmPath);
   const ramMb = Number(run.ramMb) > 0 ? Number(run.ramMb) : 1024;
   const RAM_SIZE = ramMb * 1024 * 1024;
@@ -125,8 +140,19 @@ export async function runPass({ wasmPath, elf, run, recipeDir, treeDir }) {
           console.error(`[debug] ${kind} = ${(v & 0xffffff)} KB (${((v & 0xffffff) / 1024).toFixed(1)} MB)`);
         }
       },
-      emscripten_random() { return rand(); },
-      emscripten_date_now() { return FROZEN_EPOCH_MS; },
+      emscripten_random() { return rand(); },           // nano <= 0.3.0
+      emscripten_date_now() { return FROZEN_EPOCH_MS; }, // nano <= 0.3.0
+      // nano >= 0.4.0 (ABI 1): the same seeded randomness and frozen clock.
+      host_random_fill(ptr, len) {
+        const b = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
+        for (let i = 0; i < b.length; i++) b[i] = Math.floor(rand() * 256);
+      },
+      host_now_ms() { return FROZEN_EPOCH_MS; },
+      // Every pipe empty with both ends open, as nano's own harness (test/run.mjs)
+      // reports: this runner keeps no pipe buffers. 0 would mean "no writer", so
+      // every read end would poll as EOF and node's libuv, which polls its own
+      // pipe, would spin in epoll_pwait/read until the instruction cap.
+      host_pipe_state() { return (1 << 24) | (1 << 25); },
       console_write(fd, ptr, len) {
         const bytes = new Uint8Array(memory.buffer.slice(ptr, ptr + len));
         if (fd === 2) stderrChunks.push(bytes); else stdoutChunks.push(bytes);
@@ -136,6 +162,10 @@ export async function runPass({ wasmPath, elf, run, recipeDir, treeDir }) {
 
   const { instance } = await WebAssembly.instantiate(wasmBytes, imports);
   const X = instance.exports;
+  // The wasm and the layout must speak the same ABI (nano's handshake).
+  if (typeof X.vm_abi_version === "function" && X.vm_abi_version() !== LAYOUT.VM_ABI_VERSION) {
+    throw new Error(`nano.wasm speaks ABI ${X.vm_abi_version()}, the layout (${LAYOUT.source}) ABI ${LAYOUT.VM_ABI_VERSION}`);
+  }
 
   const vmPtr = X.vm_create(RAM_SIZE);
   if (vmPtr === 0) {
@@ -156,6 +186,7 @@ export async function runPass({ wasmPath, elf, run, recipeDir, treeDir }) {
   setupStack(dv, memory, ramPtr, vmPtr, RAM_SIZE, run.cmd || ["app"], run.env || {});
 
   const memfs = seedFs(RAM_SIZE, ramMb);
+  const fsh = createHarnessFs({ X, memory, vmPtr, memfs, layout: LAYOUT });
   // `load[].from` is relative to the recipe's test/ dir (where run.json lives),
   // matching the spec — e.g. "fixtures/corpus.txt".
   const testDir = resolve(recipeDir, "test");
@@ -229,7 +260,7 @@ export async function runPass({ wasmPath, elf, run, recipeDir, treeDir }) {
         X.vm_io_retry(vmPtr);
         continue;
       }
-      const nr = processFsRequest(X, dv, memory, ramPtr, vmPtr, memfs, io);
+      const nr = serveFsRequest(fsh, memory, vmPtr, io);
       if (nr === -38) enosys = true;
       continue;
     }
@@ -419,7 +450,7 @@ function isStdinPark(X, dv, vmPtr) {
   const sysnr = dv.getInt32(reqPtr, true);
   if (sysnr === SYS_PPOLL) return true;            // ppoll only parks for stdin
   if (sysnr !== SYS_READ) return false;
-  const pfd = dv.getInt32(reqPtr + 4, true);
+  const pfd = dv.getInt32(reqPtr + L_RQ.fd, true);
   if (pfd < 0 || pfd >= MAX_FDS) return false;
   return dv.getInt32(vmPtr + FD_TABLE_OFF + pfd * FD_ENTRY_SIZE, true) === FD_TYPE_STDIN;
 }
@@ -500,209 +531,76 @@ function startsWithAscii(bytes, str) {
 }
 
 // ---------------------------------------------------------------------------
-// FS dispatch — ported from nano/test/run.mjs processFsRequest. Returns the
-// syscall number (or -38 when an unhandled syscall hit the bridge → ENOSYS).
-// ---------------------------------------------------------------------------
-function processFsRequest(X, dv, memory, ramPtr, vmPtr, memfs, io) {
-  const reqPtr = X.vm_fs_request_ptr(vmPtr);
-  const syscallNr = dv.getInt32(reqPtr, true);
-  const gfd = dv.getInt32(reqPtr + 4, true);
-  const arg1 = Number(dv.getBigInt64(reqPtr + 8, true));
-  const arg2 = Number(dv.getBigInt64(reqPtr + 16, true));
-  const bufPtr = dv.getUint32(reqPtr + 32, true);
-  const bufLen = dv.getUint32(reqPtr + 36, true);
-
-  const path = resolvePath(dv, memory, reqPtr + 40, vmPtr);
-  const path2 = resolvePath(dv, memory, reqPtr + 296, vmPtr);
-
-  const fdRead = (g) => {
-    const o = vmPtr + FD_TABLE_OFF + g * FD_ENTRY_SIZE;
-    return { fd_type: dv.getInt32(o, true), host_fd: dv.getInt32(o + 4, true),
-             offset: Number(dv.getBigInt64(o + 8, true)), flags: dv.getInt32(o + 16, true) };
-  };
-  const fdWrite = (g, t, h, off, fl) => {
-    const o = vmPtr + FD_TABLE_OFF + g * FD_ENTRY_SIZE;
-    dv.setInt32(o, t, true); dv.setInt32(o + 4, h, true);
-    dv.setBigInt64(o + 8, BigInt(off), true); dv.setInt32(o + 16, fl, true); dv.setInt32(o + 20, 0, true);
-  };
-  const fdClear = (g) => fdWrite(g, 0, -1, 0, 0);
-  const fdAlloc = () => { for (let i = 3; i < MAX_FDS; i++) if (dv.getInt32(vmPtr + FD_TABLE_OFF + i * FD_ENTRY_SIZE, true) === FD_TYPE_NONE) return i; return -24; };
-  const fdOff = (g, n) => dv.setBigInt64(vmPtr + FD_TABLE_OFF + g * FD_ENTRY_SIZE + 8, BigInt(n), true);
-
-  // ---- NET record/replay sentinel (B3) — mirrors container's /dev/__net__ ----
-  // Guest openat("/dev/__net__") gets a sentinel fd (host_fd === -98); it WRITES
-  // a request ("METHOD URL\nHeader: v\n\nbody"), then READS back an HTTP/1.1
-  // response replayed from the recipe's net fixtures. Request/response state is
-  // kept at run level (on `io.net`) so the two-open "printf >dev; read <dev"
-  // pattern works as well as a single-fd RDWR shim. Only active when run.json
-  // declares "net", so non-NET recipes are completely unaffected.
-  const net = io && io.net;
-  if (net) {
-    if (syscallNr === SYS_OPENAT && path === "/dev/__net__") {
-      const ng = fdAlloc();
-      if (ng >= 0) fdWrite(ng, FD_TYPE_FILE, -98, 0, 0);
-      dv.setBigInt64(vmPtr + OFF_A0, BigInt(ng), true);
-      dv.setInt32(vmPtr + OFF_STATUS, 0, true);
-      return SYS_OPENAT;
-    }
-    if (gfd >= 0 && gfd < MAX_FDS && fdRead(gfd).host_fd === -98) {
-      let r;
-      switch (syscallNr) {
-        case SYS_WRITE: {
-          const count = bufLen || arg1;
-          // A fresh write after a completed cycle starts a new request.
-          if (net.resp !== null && net.req.length === 0) { net.resp = null; net.pos = 0; }
-          net.req.push(new Uint8Array(memory.buffer, ramPtr + bufPtr, count).slice());
-          r = count; break;
-        }
-        case SYS_READ: {
-          if (net.resp === null) { net.resp = buildNetResponse(concat(net.req), net); net.req = []; net.pos = 0; }
-          const want = bufLen || arg1;
-          const n = Math.min(want, net.resp.length - net.pos);
-          if (n > 0) {
-            new Uint8Array(memory.buffer, ramPtr + bufPtr, n).set(net.resp.subarray(net.pos, net.pos + n));
-            net.pos += n;
-          }
-          r = n; break;
-        }
-        case SYS_CLOSE: {
-          fdClear(gfd);
-          // Request written then closed without a read (printf>; read pattern):
-          // build the response now so the next open+read serves it.
-          if (net.req.length && net.resp === null) { net.resp = buildNetResponse(concat(net.req), net); net.req = []; net.pos = 0; }
-          r = 0; break;
-        }
-        case SYS_FSTAT: {
-          const phys = ramPtr + (arg1 >>> 0);
-          new Uint8Array(memory.buffer, phys, 128).fill(0);
-          const sdv = new DataView(memory.buffer, phys, 128);
-          sdv.setUint32(16, 0o100644, true); sdv.setUint32(20, 1, true); sdv.setInt32(56, 4096, true);
-          r = 0; break;
-        }
-        case SYS_LSEEK: { r = 0; break; }
-        default: r = -22; break; // EINVAL for unsupported ops on the net device
-      }
-      dv.setBigInt64(vmPtr + OFF_A0, BigInt(r), true);
-      dv.setInt32(vmPtr + OFF_STATUS, 0, true);
-      return syscallNr;
-    }
+// FS dispatch: nano's single-process dispatcher (vendored), except the NET
+// record/replay device. Returns -38 when the request reached ENOSYS, else its
+// syscall number.
+function serveFsRequest(fsh, memory, vmPtr, io) {
+  if (io && io.net) {
+    const nr = serveNet(fsh, memory, vmPtr, io.net);
+    if (nr !== null) return nr;
   }
+  const nr = fsh.processFsRequest();
+  const a0 = Number(new DataView(memory.buffer).getBigInt64(vmPtr + OFF_A0, true));
+  return a0 === -38 ? -38 : nr;
+}
 
-  let result = 0;
+// ---- NET record/replay sentinel (B3): nano's /dev/__net__, replayed ----
+// Guest openat("/dev/__net__") gets a sentinel fd (host_fd NET_FD); it WRITES
+// a request ("METHOD URL\nHeader: v\n\nbody"), then READS back an HTTP/1.1
+// response replayed from the recipe's net fixtures. Request/response state is
+// kept at run level (`net`) so the two-open "printf >dev; read <dev" pattern
+// works as well as a single-fd RDWR shim. Only active when run.json declares
+// "net", so non-NET recipes are completely unaffected. null: not a NET request.
+function serveNet(fsh, memory, vmPtr, net) {
+  const dv = new DataView(memory.buffer);
+  const { syscallNr, gfd, arg1, bufPtr, bufLen, path } = fsh.request();
+  const done = (r) => {
+    fsh.setA0(dv, r);
+    dv.setInt32(vmPtr + OFF_STATUS, 0, true);
+    return syscallNr;
+  };
+  if (syscallNr === SYS_OPENAT && path === "/dev/__net__") {
+    const ng = fsh.fdAlloc(dv);
+    if (ng >= 0) fsh.fdWrite(dv, ng, FD_TYPE_FILE, NET_FD, 0, 0);
+    return done(ng);
+  }
+  if (gfd < 0 || gfd >= MAX_FDS) return null;
+  const fe = fsh.fdRead(dv, gfd);
+  if (fe.fd_type !== FD_TYPE_FILE || fe.host_fd !== NET_FD) return null;
   switch (syscallNr) {
-    case SYS_OPENAT: {
-      const hostFd = memfs.open(path, arg1, arg2);
-      if (hostFd < 0) { result = hostFd; break; }
-      const ng = fdAlloc();
-      if (ng < 0) { memfs.close(hostFd); result = ng; break; }
-      const entry = memfs.openFiles.get(hostFd);
-      fdWrite(ng, (entry && entry.node.isDir) ? FD_TYPE_DIR : FD_TYPE_FILE, hostFd, 0, arg1);
-      result = ng; break;
-    }
-    case SYS_CLOSE: {
-      if (gfd < 0 || gfd >= MAX_FDS) { result = -9; break; }
-      const fe = fdRead(gfd);
-      if (fe.fd_type === FD_TYPE_NONE) { result = -9; break; }
-      if (fe.fd_type === FD_TYPE_FILE || fe.fd_type === FD_TYPE_DIR) memfs.close(fe.host_fd);
-      fdClear(gfd); result = 0; break;
-    }
-    case SYS_LSEEK: {
-      if (gfd < 0 || gfd >= MAX_FDS) { result = -9; break; }
-      const fe = fdRead(gfd);
-      if (fe.fd_type === FD_TYPE_NONE) { result = -9; break; }
-      let n;
-      if (arg2 === 0) n = arg1;
-      else if (arg2 === 1) n = fe.offset + arg1;
-      else if (arg2 === 2) { const sz = memfs.lseekSize(fe.host_fd); n = (sz < 0 ? 0 : sz) + arg1; }
-      else { result = -22; break; }
-      if (n < 0) { result = -22; break; }
-      fdOff(gfd, n); result = n; break;
+    case SYS_WRITE: {
+      const count = bufLen || arg1;
+      // A fresh write after a completed cycle starts a new request.
+      if (net.resp !== null && net.req.length === 0) { net.resp = null; net.pos = 0; }
+      net.req.push(new Uint8Array(memory.buffer, fsh.ramPtr + bufPtr, count).slice());
+      return done(count);
     }
     case SYS_READ: {
-      if (gfd < 0 || gfd >= MAX_FDS) { result = -9; break; }
-      const fe = fdRead(gfd);
-      // stdin is owned by the in-VM tty ring (try_read), so a *seeded* stdin read
-      // never reaches here as a normal SYS_READ — it parks (FS_PENDING) and the
-      // run loop's stdin feeder (M1) serves it. This stays the historical
-      // "no live stdin" immediate-EOF for the unseeded case.
-      if (fe.fd_type === FD_TYPE_STDIN) { result = 0; break; }
-      if (fe.fd_type === FD_TYPE_PIPE) { result = 0; break; }
-      if (fe.fd_type !== FD_TYPE_FILE && fe.fd_type !== FD_TYPE_DIR) { result = -9; break; }
-      const n = memfs.pread(fe.host_fd, memory, ramPtr + bufPtr, bufLen || arg1, fe.offset);
-      if (n > 0) fdOff(gfd, fe.offset + n);
-      result = n; break;
+      if (net.resp === null) { net.resp = buildNetResponse(concat(net.req), net); net.req = []; net.pos = 0; }
+      const n = Math.min(bufLen || arg1, net.resp.length - net.pos);
+      if (n > 0) {
+        new Uint8Array(memory.buffer, fsh.ramPtr + bufPtr, n).set(net.resp.subarray(net.pos, net.pos + n));
+        net.pos += n;
+      }
+      return done(Math.max(n, 0));
     }
-    case SYS_PREAD64:
-    case SYS_PREADV: {
-      if (gfd < 0 || gfd >= MAX_FDS) { result = -9; break; }
-      const fe = fdRead(gfd);
-      if (fe.fd_type !== FD_TYPE_FILE) { result = -9; break; }
-      result = memfs.pread(fe.host_fd, memory, ramPtr + bufPtr, bufLen || arg1, arg2); break;
-    }
-    case SYS_PWRITE64:
-    case SYS_PWRITEV: {                       // positional write — explicit offset, FD cursor untouched
-      if (gfd < 0 || gfd >= MAX_FDS) { result = -9; break; }
-      const fe = fdRead(gfd);
-      if (fe.fd_type !== FD_TYPE_FILE) { result = -9; break; }
-      result = memfs.pwrite(fe.host_fd, memory, ramPtr + bufPtr, bufLen || arg1, arg2); break;
-    }
-    case SYS_WRITE: {
-      if (gfd < 0 || gfd >= MAX_FDS) { result = -9; break; }
-      const fe = fdRead(gfd);
-      if (fe.fd_type === FD_TYPE_PIPE) { result = bufLen || arg1; break; }
-      if (fe.fd_type !== FD_TYPE_FILE) { result = -9; break; }
-      let off = fe.offset;
-      if (fe.flags & 0x400) { const sz = memfs.lseekSize(fe.host_fd); if (sz >= 0) off = sz; }
-      const n = memfs.pwrite(fe.host_fd, memory, ramPtr + bufPtr, bufLen || arg1, off);
-      if (n > 0) fdOff(gfd, off + n);
-      result = n; break;
-    }
-    case SYS_GETDENTS64: {
-      if (gfd < 0 || gfd >= MAX_FDS) { result = -9; break; }
-      const fe = fdRead(gfd);
-      if (fe.fd_type !== FD_TYPE_DIR) { result = -20; break; }
-      const r = memfs.getdents(fe.host_fd, memory, ramPtr + arg1, arg2, fe.offset);
-      if (typeof r === "object") { result = r.bytes; fdOff(gfd, r.nextCookie); } else result = r;
-      break;
+    case SYS_CLOSE: {
+      fsh.fdClear(dv, gfd);
+      // Request written then closed without a read (printf>; read pattern):
+      // build the response now so the next open+read serves it.
+      if (net.req.length && net.resp === null) { net.resp = buildNetResponse(concat(net.req), net); net.req = []; net.pos = 0; }
+      return done(0);
     }
     case SYS_FSTAT: {
-      if (gfd < 0 || gfd >= MAX_FDS) { result = -9; break; }
-      const fe = fdRead(gfd);
-      const phys = ramPtr + (arg1 >>> 0);
-      if (fe.fd_type >= FD_TYPE_STDIN && fe.fd_type <= FD_TYPE_STDERR) result = memfs._writeCharDevStat(memory, phys);
-      else if (fe.fd_type === FD_TYPE_FILE || fe.fd_type === FD_TYPE_DIR) result = memfs.fstat(fe.host_fd, memory, phys);
-      else result = -9;
-      break;
+      const phys = fsh.ramPtr + (arg1 >>> 0);
+      new Uint8Array(memory.buffer, phys, 128).fill(0);
+      const sdv = new DataView(memory.buffer, phys, 128);
+      sdv.setUint32(16, 0o100644, true); sdv.setUint32(20, 1, true); sdv.setInt32(56, 4096, true);
+      return done(0);
     }
-    case SYS_NEWFSTATAT: result = memfs.stat(path, memory, ramPtr + (arg1 >>> 0), arg2); break;
-    case SYS_READLINKAT: result = memfs.readlink(path, memory, ramPtr + (arg1 >>> 0), arg2); break;
-    case SYS_MKDIRAT: result = memfs.mkdir(path, arg1); break;
-    case SYS_UNLINKAT: result = memfs.unlink(path, arg1); break;
-    case SYS_FACCESSAT: result = memfs.access(path); break;
-    case SYS_RENAMEAT2: result = memfs.rename(path, path2); break;
-    case SYS_UTIMENSAT: result = 0; break;
-    case SYS_STATX: result = memfs.statx(path, memory, ramPtr + (arg2 >>> 0), arg1); break;
-    default: result = -38; break; // ENOSYS reaching the bridge
+    case SYS_LSEEK: return done(0);
+    default: return done(-22); // EINVAL for unsupported ops on the net device
   }
-
-  dv.setBigInt64(vmPtr + OFF_A0, BigInt(result), true);
-  dv.setInt32(vmPtr + OFF_STATUS, 0, true);
-  return syscallNr === undefined ? -38 : (result === -38 ? -38 : syscallNr);
-}
-
-function resolvePath(dv, memory, off, vmPtr) {
-  const bytes = new Uint8Array(memory.buffer, off, 256);
-  let e = 0; while (e < 256 && bytes[e] !== 0) e++;
-  const raw = e > 0 ? new TextDecoder().decode(bytes.subarray(0, e)) : "";
-  if (!raw) return readCwd(memory, vmPtr);
-  if (raw.startsWith("/")) return raw;
-  const cwd = readCwd(memory, vmPtr);
-  return cwd === "/" ? "/" + raw : cwd + "/" + raw;
-}
-function readCwd(memory, vmPtr) {
-  const b = new Uint8Array(memory.buffer, vmPtr + OFF_CWD, 256);
-  let e = 0; while (e < 256 && b[e] !== 0) e++;
-  return new TextDecoder().decode(b.subarray(0, e)) || "/";
 }
 
 function readPeakRamMb(dv, vmPtr) {

@@ -55,6 +55,27 @@ const RISCV_0_3_0 = {
   },
 };
 
+// nano 1.0.0-rc.4 (the elf pin from 2026-12-03). What changed since 0.3.0 was
+// read from nano's source at the v1.0.0-rc.4 tag; exec.static-elf is measured.
+const RISCV_1_0_0_RC_4 = {
+  engine: "riscv", runtime: "nano", version: "1.0.0-rc.4",
+  target: "riscv64gc-linux-musl", kind: "elf-app",
+  caps: {
+    "exec.static-elf": { status: "ok", basis: "measured", detail: "static and static-PIE RV64GC ELF; every catalog recipe passes conformance on rc.4 (2026-12-03)" },
+    "exec.dynamic-elf": { status: "missing", basis: "policy", detail: "ADR-0001: the factory ships static binaries only (nano itself loads PT_INTERP images since 0.6.0)" },
+    "std.unix": { status: "ok", basis: "measured", detail: "a Linux target: std::os::unix is available" },
+    "mmap.reserve-large": { status: "missing", basis: "source", detail: "a guest address is still an offset into guest RAM (at most 2 GB), so a reservation beyond RAM fails (Go's heap arena; mem.rs at v1.0.0-rc.4)" },
+    "mmap.file": { status: "limited", basis: "source", detail: "private and shared file mappings; MAP_SHARED stores reach the file at msync, munmap, exec and exit, not immediately (shared-maps.mjs at v1.0.0-rc.4)" },
+    "threads.parallel": { status: "limited", basis: "source", detail: "CLONE_VM threads are cooperative (at most 16; switch at syscalls and slice boundaries); futex has WAIT/WAKE/REQUEUE/CMP_REQUEUE/WAKE_OP/BITSET. Forked processes run in parallel Workers (syscall.rs at v1.0.0-rc.4)" },
+    "process.spawn": { status: "ok", basis: "source", detail: "fork/vfork/execve, each process its own wasm instance; process groups and job control (v1.0.0-rc.4)" },
+    "net.listen": { status: "limited", basis: "source", detail: "AF_INET listeners are reachable from inside the guest (and the host's injected connections) only" },
+    "net.outbound": { status: "limited", basis: "source", detail: "HTTP(S) only, through the host fetch bridge (/dev/__net__); connect() reaches guest listeners only (ECONNREFUSED otherwise)" },
+    "net.unix-socket": { status: "limited", basis: "source", detail: "socketpair(AF_UNIX, SOCK_STREAM) works; socket(AF_UNIX) (a named socket) returns EAFNOSUPPORT (syscall.rs at v1.0.0-rc.4)" },
+    "tty.termios": { status: "ok", basis: "measured", detail: "the guest has a terminal (nano's stdout is a tty)" },
+    "signals": { status: "ok", basis: "source", detail: "real signal frames, delivered at syscalls and slice boundaries; faults raise SIGSEGV/SIGILL with siginfo; POSIX timers (v1.0.0-rc.4)" },
+  },
+};
+
 const WASM_0_3_0 = {
   engine: "wasm", runtime: "nano", version: "0.3.0",
   target: "wasm32-wasip1", kind: "wasm-app",
@@ -141,7 +162,7 @@ const BOA_SDK_0_3_0 = {
   builtins: { all: "missing" },
 };
 
-export const PROFILES = [RISCV_0_3_0, WASM_0_3_0, NODE_SDK_0_3_0, RISCV_NODE_0_1_0, BOA_SDK_0_3_0];
+export const PROFILES = [RISCV_0_3_0, RISCV_1_0_0_RC_4, WASM_0_3_0, NODE_SDK_0_3_0, RISCV_NODE_0_1_0, BOA_SDK_0_3_0];
 
 /** Engines an app of each ecosystem can target, in cost order (cheapest first). */
 export const ENGINES_BY_ECOSYSTEM = {
