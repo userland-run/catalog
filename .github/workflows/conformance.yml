@@ -16,7 +16,7 @@ permissions:
 
 env:
   # Runtime pins live in tools/nano-runtime.lock.json — see publish.yml.
-  NANO_VERSION: "1.0.0-rc.4"
+  NANO_VERSION: "1.0.0-rc.5"
   NANO_NODE_VERSION: "0.1.0"
   # Where the image recipes (busybox, node, the _*-fixture-test recipes) fetch
   # their prebuilt RISC-V ELF. Their build.sh pins each asset's sha256 to this
