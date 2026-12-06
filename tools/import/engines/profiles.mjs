@@ -162,7 +162,12 @@ const BOA_SDK_0_3_0 = {
   builtins: { all: "missing" },
 };
 
-export const PROFILES = [RISCV_0_3_0, RISCV_1_0_0_RC_4, WASM_0_3_0, NODE_SDK_0_3_0, RISCV_NODE_0_1_0, BOA_SDK_0_3_0];
+// nano 1.0.0-rc.5 (2026-12-06): rc.4's guest capabilities. rc.5 changed only the
+// host's snapshot restore (page permissions) and the virtual server after a
+// cancelled run, neither of which an elf-app's feasibility depends on.
+const RISCV_1_0_0_RC_5 = { ...RISCV_1_0_0_RC_4, version: "1.0.0-rc.5" };
+
+export const PROFILES = [RISCV_0_3_0, RISCV_1_0_0_RC_4, RISCV_1_0_0_RC_5, WASM_0_3_0, NODE_SDK_0_3_0, RISCV_NODE_0_1_0, BOA_SDK_0_3_0];
 
 /** Engines an app of each ecosystem can target, in cost order (cheapest first). */
 export const ENGINES_BY_ECOSYSTEM = {
