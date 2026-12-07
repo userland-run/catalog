@@ -123,5 +123,8 @@ const ok = (cond, msg) => { if (cond) { pass++; } else { fail++; console.error(`
 // --- Import factory (tools/import) ---
 await (await import("./import.test.mjs")).default(ok);
 
+// --- Publish: delta generations, offline against a fake registry ---
+await (await import("./publish.test.mjs")).default(ok);
+
 console.log(`\ncatalog lib tests: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
