@@ -197,12 +197,18 @@ jobs:
               ;;
           esac
 
+      # A tar keeps the file modes: download-artifact extracts every file without
+      # its mode bits, so the publish job found no executable in out/ and skipped
+      # every app it had just built ("no binary in out/"). Multi-file trees need
+      # their modes too: the manifest records each file's.
+      - name: Bundle the build (tar keeps file modes)
+        env: { RECIPE: "${{ matrix.recipe }}" }
+        run: tar -cf build.tar "recipes/$RECIPE/out" verdict.json
+
       - uses: actions/upload-artifact@v4
         with:
           name: build-${{ matrix.recipe }}
-          path: |
-            recipes/${{ matrix.recipe }}/out/**
-            verdict.json
+          path: build.tar
 
   publish:
     needs: build-test
@@ -229,6 +235,10 @@ jobs:
       - uses: actions/download-artifact@v4
         continue-on-error: true   # a manual reindex dispatch has no build-test artifacts
         with: { path: artifacts }   # each recipe lands in artifacts/build-<recipe>/
+      - name: Unpack the builds (file modes intact)
+        run: |
+          shopt -s nullglob
+          for t in artifacts/*/build.tar; do tar -xf "$t" -C "$(dirname "$t")" && rm "$t"; done
 
       # Never sign with a key the SDK doesn't pin (see key-sync.yml).
       - uses: actions/checkout@v4

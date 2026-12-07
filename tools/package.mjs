@@ -150,8 +150,11 @@ for (const dir of buildDirs) {
   if (quarantine) { console.error(`skip ${recipeName}: quarantined — ${quarantine.reason}`); continue; }
   const { binary, outRoot, verdictPath } = findBuild(dir);
   if (!verdictPath) { console.error(`skip ${recipeName}: no verdict.json`); continue; }
-  if (!recipe.multifile && !binary) { console.error(`skip ${recipeName}: no binary in out/`); continue; }
-  if (recipe.multifile && !outRoot) { console.error(`skip ${recipeName}: no out/ tree`); continue; }
+  // build-test validated the binary (or tree) before uploading it, so a build
+  // without one lost it in transit. Fail rather than publish a generation that
+  // silently leaves the app out.
+  if (!recipe.multifile && !binary) { console.error(`error: ${recipeName}: no executable in out/ (built and tested, lost in transit?)`); process.exit(1); }
+  if (recipe.multifile && !outRoot) { console.error(`error: ${recipeName}: no out/ tree (built and tested, lost in transit?)`); process.exit(1); }
 
   const verdict = JSON.parse(readFileSync(verdictPath, "utf8"));
   // The conformance block is signed into the manifest — refuse to sign a verdict

@@ -111,7 +111,7 @@ reason  = "what is broken + what unblocks it"
 A quarantined recipe is skipped by all matrices (publish, conformance, capture —
 each logs a `::warning::` with the reason) and `package.mjs` refuses to sign it.
 Versions it published earlier stay in the index: `publish.mjs` carries the prior
-generation's apps + cas blobs forward (signature- and hash-verified). `reason` is
+generation's apps forward (signature-verified), at the cas version that holds them. `reason` is
 mandatory and `publish` must be a boolean — an invalid quarantine fails the job.
 Everything else stays fail-closed: one failing non-quarantined recipe still
 blocks the publish. Currently quarantined: `opencode` (needs an off-VM Bun bundle).
@@ -146,10 +146,14 @@ mirrors or tests), verifies the Ed25519 signature and content hashes, and writes
 the guest VFS. `nano.installApp("typescript")` then `nano.run("tsc --version")`, or
 `provision(new Catalog(), "node@25.4.0", …)` for the recipe-driven path.
 
-The pipeline publishes two npm packages (served via jsDelivr, versioned `0.0.<generation>`):
+The pipeline publishes two npm packages per catalog generation (served via jsDelivr, versioned `1.0.<generation>`):
 
-- **[`@userland-run/nano-catalog`](https://www.npmjs.com/package/@userland-run/nano-catalog)** — the signed `index.json` (`name@version → manifest sha`).
-- **[`@userland-run/nano-cas`](https://www.npmjs.com/package/@userland-run/nano-cas)** — the content-addressed `cas/<sha256>` blobs (gzipped chunks + signed manifests).
+- **[`@userland-run/nano-catalog`](https://www.npmjs.com/package/@userland-run/nano-catalog)** — the signed `index.json`: `name@version → manifest sha`, and `locations`: `name@version →` the `nano-cas` version that holds the app.
+- **[`@userland-run/nano-cas`](https://www.npmjs.com/package/@userland-run/nano-cas)** — the content-addressed `cas/<sha256>` blobs (gzipped chunks + signed manifests) **new in that generation**: the apps built in that run and the regenerated topic bundles. An app's chunks always sit next to its manifest, so a client fetches each app from one version, and a generation's package is as large as what changed.
+
+Up to generation 12 the line was `0.0.<generation>` and each `nano-cas` version carried every earlier blob forward (131.6 MB at 0.0.12). `nano-cas@0.0.12` stays the home of the apps it holds (their `locations` entry), and SDKs up to 0.3.1, which read only `0.0.x`, keep resolving generation 12.
+
+Publishing uses npm trusted publishing (GitHub OIDC): both packages need a trusted publisher on npmjs.com for `userland-run/catalog`, workflow `publish.yml`.
 
 ## Part of userland.run
 
